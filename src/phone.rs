@@ -12,6 +12,7 @@ pub struct Phone {
     pub http: Client,
     origin: String,
     session: String,
+    sense: tokio::sync::OnceCell<bool>,
 }
 
 impl Phone {
@@ -52,6 +53,7 @@ impl Phone {
             http,
             origin,
             session,
+            sense: Default::default(),
         };
 
         Ok(p)
@@ -123,6 +125,30 @@ impl Phone {
         );
         Ok(())
     }
+    pub async fn active(&self) -> Result<(String, String)> {
+        let info = self.rpc("/wda/activeAppInfo", None, false).await?;
+        let id = info["bundleId"].as_str().context("前台应用未知")?;
+        Ok((
+            id.to_owned(),
+            info["name"].as_str().unwrap_or(id).to_owned(),
+        ))
+    }
+    pub async fn home(&self) -> Result<()> {
+        self.rpc("/wda/homescreen", Some(json!({})), false).await?;
+        Ok(())
+    }
+    pub async fn scroll(&self, w: u32, h: u32, down: bool) -> Result<()> {
+        let (a, b) = if down {
+            (h * 7 / 10, h * 3 / 10)
+        } else {
+            (h * 3 / 10, h * 7 / 10)
+        };
+        self.rpc("/actions",Some(json!({"actions":[{"type":"pointer","id":"scroll","parameters":{"pointerType":"touch"},"actions":[
+           {"type":"pointerMove","duration":0,"origin":"viewport","x":w/2,"y":a},
+           {"type":"pointerDown","button":0},{"type":"pointerMove","origin":"viewport","x":w/2,"y":b,"duration":240},{"type":"pointerUp","button":0}
+        ]}]})),true).await?;
+        Ok(())
+    }
     pub async fn foreground(&self) -> Result<String> {
         self.rpc("/wda/activeAppInfo", None, false).await?["bundleId"]
             .as_str()
@@ -150,6 +176,20 @@ impl Phone {
             .await?;
         Ok(())
     }
+    pub async fn sensevoice(&self) -> Result<bool> {
+        let enabled = self
+            .sense
+            .get_or_try_init(|| async {
+                let r = self.http.get("http://127.0.0.1:18281/").send().await?;
+                Ok::<bool, anyhow::Error>(
+                    r.headers()
+                        .get("x-sidehand-engine")
+                        .is_some_and(|v| v == "sensevoice"),
+                )
+            })
+            .await?;
+        Ok(*enabled)
+    }
     pub async fn transcribe(&self, wav: Vec<u8>) -> Result<String> {
         ensure!(
             wav.len() >= 44
@@ -159,14 +199,18 @@ impl Phone {
             "expected short PCM WAV"
         );
         use reqwest::multipart::{Form, Part};
-        let form = Form::new()
-            .part("file", Part::bytes(wav).file_name("voice.wav"))
-            .text("response_format", "json")
-            .text("temperature", "0");
-        let resp = self
-            .http
-            .post("http://127.0.0.1:18281/inference")
-            .multipart(form)
+        let request = self.http.post("http://127.0.0.1:18281/inference");
+        let request = if self.sensevoice().await? {
+            request.header("Content-Type", "audio/wav").body(wav)
+        } else {
+            request.multipart(
+                Form::new()
+                    .part("file", Part::bytes(wav).file_name("voice.wav"))
+                    .text("response_format", "json")
+                    .text("temperature", "0"),
+            )
+        };
+        let resp = request
             .send()
             .await
             .context("local speech server unavailable")?;

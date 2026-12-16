@@ -17,6 +17,11 @@ pub enum Action {
     Next,
     Previous,
     Stop,
+    Current,
+    Options,
+    Home,
+    Scroll(bool),
+    VisibleTab(String),
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Tab {

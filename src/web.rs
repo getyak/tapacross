@@ -51,12 +51,32 @@ fn output(r: anyhow::Result<serde_json::Value>) -> Response {
             .into_response(),
     }
 }
-async fn frame(State(e): App) -> Response {
+async fn frame(State(e): App, headers: axum::http::HeaderMap) -> Response {
     if e.phone.permit().is_err() {
         return StatusCode::LOCKED.into_response();
     }
     e.feed.wake();
     let mut rx = e.feed.rx.clone();
+    if let Some(seq) = headers
+        .get("x-after-frame")
+        .and_then(|s| s.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        let ready = rx
+            .borrow_and_update()
+            .as_ref()
+            .is_some_and(|f| f.seq != seq);
+        if !ready
+            && tokio::time::timeout(Duration::from_millis(320), rx.changed())
+                .await
+                .is_err()
+        {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        if e.phone.permit().is_err() {
+            return StatusCode::LOCKED.into_response();
+        }
+    }
     if let Some(f) = rx
         .borrow_and_update()
         .clone()
@@ -80,12 +100,13 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      .route("/listen.js",get(||async{([("content-type","text/javascript")],include_str!("../static/listen.js"))}))
      .route("/style.css",get(||async{([("content-type","text/css")],include_str!("../static/style.css"))}))
      .route("/api/frame",post(frame))
+     .route("/api/context",post(|State(e):App|async move{output(e.environment().await)}))
      .route("/api/warm",post(|State(e):App|async move{
          if e.phone.permit().is_ok(){e.feed.wake();}
          StatusCode::NO_CONTENT
      }))
      .route("/api/info",post(|State(e):App|async move{
-        let cards=e.profiles.iter().map(|p| json!({"name":p.names[0],"tabs":p.tabs.iter().map(|a|&a[0]).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        let cards=e.profiles.iter().filter(|p|!p.tabs.is_empty()).map(|p| json!({"name":p.names[0],"tabs":p.tabs.iter().map(|a|&a[0]).collect::<Vec<_>>()})).collect::<Vec<_>>();
         Json(json!({"service":"sidehand","name":e.profiles[e.selected()].names[0],"profiles":cards,"active":e.selected()}))
      }))
      .route("/api/stop",post(|State(e):App|async move{Json(json!({"stopped":true,"epoch":e.stop()}))}))

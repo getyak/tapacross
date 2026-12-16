@@ -5,8 +5,8 @@
 <key>CFBundleName</key><string>搭手</string>
 <key>CFBundleExecutable</key><string>Sidehand</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>只在你开启语音后听取指令，在本机识别。点停止即可关闭。</string>
 </dict></plist>

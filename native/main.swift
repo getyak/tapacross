@@ -20,6 +20,11 @@ final class Controller:NSObject,NSApplicationDelegate,NSTextFieldDelegate {
     let close = NSButton()
     let halt = NSButton()
     let submit = NSButton()
+    let phoneButton=NSButton()
+    lazy var mirror=Mirror()
+    @objc func toggleMirror(){
+        if mirror.isVisible {mirror.hide()} else {mirror.show()}
+    }
     let speech = Speech()
     let runtime = Runtime()
     var testing=false
@@ -71,6 +76,7 @@ final class Controller:NSObject,NSApplicationDelegate,NSTextFieldDelegate {
         field.cell?.isScrollable=true;field.usesSingleLineMode=true
         headline.font = .systemFont(ofSize:12,weight:.medium)
         headline.lineBreakMode = .byTruncatingTail
+        button(phoneButton,"iphone","显示或隐藏 iPhone",#selector(toggleMirror))
         button(mic,"mic","点按连续听，按住 ⌥ 点击录整句",#selector(toggleMic))
         button(close,"xmark.circle.fill","收起搭手",#selector(toggle))
         close.wantsLayer=true;close.layer?.backgroundColor=NSColor.windowBackgroundColor.cgColor
@@ -80,11 +86,11 @@ final class Controller:NSObject,NSApplicationDelegate,NSTextFieldDelegate {
         halt.contentTintColor = .labelColor
         button(submit,"arrow.up.circle.fill","提交整句",#selector(sendRecording))
         submit.contentTintColor = .systemBlue;submit.keyEquivalent="\r"
-        [field,headline,mic,halt,submit].forEach{bar.addSubview($0)}
+        [field,headline,mic,halt,submit,phoneButton].forEach{bar.addSubview($0)}
         [orb,bar,close].forEach{root.addSubview($0)}
         item.button?.image=NSImage(systemSymbolName:"waveform.circle",accessibilityDescription:"搭手")
         let menu=NSMenu()
-        for (name,sel) in [("显示或收起搭手    ⌃⌥空格",#selector(toggle)),("开始或结束语音",#selector(toggleMic)),("录完整句，手动提交",#selector(manualMic)),("打开控制台",#selector(consolePage)),("停止",#selector(stop)),("退出悬浮窗",#selector(quit))] {
+        for (name,sel) in [("显示或收起搭手    ⌃⌥空格",#selector(toggle)),("开始或结束语音",#selector(toggleMic)),("录完整句，手动提交",#selector(manualMic)),("显示或隐藏 iPhone",#selector(toggleMirror)),("打开控制台",#selector(consolePage)),("停止",#selector(stop)),("退出悬浮窗",#selector(quit))] {
             let action=menu.addItem(withTitle:name,action:sel,keyEquivalent:"");action.target=self
         }
         item.menu=menu
@@ -123,6 +129,7 @@ final class Controller:NSObject,NSApplicationDelegate,NSTextFieldDelegate {
             enter();return
         }
         show()
+        if CommandLine.arguments.contains("--show-phone"){mirror.show()}
         post("info") { [weak self] reply in
             guard let self,reply["service"] as? String != "sidehand" else{return}
             if reply["profiles"] != nil {self.finish(["error":"请先关闭旧版服务"]);return}
@@ -154,18 +161,19 @@ final class Controller:NSObject,NSApplicationDelegate,NSTextFieldDelegate {
     func show(){
         revision+=1; anim?.invalidate();anim=nil
         place(306,54)
-        submit.isHidden=true;orb.isHidden=true;headline.isHidden=true;halt.isHidden=true
+        phoneButton.isHidden=false;submit.isHidden=true;orb.isHidden=true;headline.isHidden=true;halt.isHidden=true
         close.isHidden=false;field.isHidden=false;mic.isHidden=false
         bar.frame=NSRect(x:8,y:3,width:290,height:44);bar.layer?.cornerRadius=22
         bar.layer?.borderWidth=1.2;bar.layer?.borderColor=NSColor.systemBlue.withAlphaComponent(0.32).cgColor
-        field.frame=NSRect(x:18,y:12,width:229,height:20)
+        field.frame=NSRect(x:18,y:12,width:199,height:20)
+        phoneButton.frame=NSRect(x:220,y:7,width:30,height:30)
         mic.frame=NSRect(x:250,y:7,width:30,height:30)
         close.frame=NSRect(x:2,y:33,width:18,height:18)
         if !panel.isVisible || panel.isKeyWindow {panel.makeKeyAndOrderFront(nil);panel.makeFirstResponder(field)}else{panel.orderFrontRegardless()}
     }
     func indicate(_ text:String){
         revision+=1
-        field.isHidden=true;mic.isHidden=true;close.isHidden=true
+        phoneButton.isHidden=true;field.isHidden=true;mic.isHidden=true;close.isHidden=true
         headline.isHidden=false;halt.isHidden=false;orb.isHidden=false
         headline.stringValue=text;headline.toolTip=text
         let extra:CGFloat=speech.manual ? 26:0
@@ -197,6 +205,9 @@ final class Controller:NSObject,NSApplicationDelegate,NSTextFieldDelegate {
         }.joined(separator:" · ")
         let error=result["error"] as? String
         indicate(error ?? (summary.isEmpty ? "请检查执行结果":summary))
+        if result["speech"] as? Bool==true,let heard=result["command"] as? String {
+            headline.toolTip="听到「"+heard+"」  ·  "+headline.stringValue
+        }
         let stamp=revision
         DispatchQueue.main.asyncAfter(deadline:.now()+(error==nil ? 1.35:3.5)){[weak self] in
             guard let self,self.revision==stamp else{return}
@@ -218,7 +229,7 @@ final class Controller:NSObject,NSApplicationDelegate,NSTextFieldDelegate {
     }
     @objc func stop(){
         generation+=1;active.removeAll();listening=false;working=false
-        speech.stop();post("stop");show()
+        speech.stop();mirror.hide();post("stop");show()
     }
     @objc func toggle(){
         if panel.isVisible { stop();panel.orderOut(nil) }else{show()}

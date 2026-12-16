@@ -136,34 +136,36 @@ $('mic').onclick=async()=>{
     if(!mic || ctx!==mic.ctx)return;
     const node=new AudioWorkletNode(ctx,'listen');
     ctx.createMediaStreamSource(stream).connect(node).connect(ctx.destination);
-    let tail=[],blocks=[],quiet=0,lastVoice,prepared;
+    let tail=[],blocks=[],quiet=0,lastVoice,prepared,noise=.002,onset=0,voiced=0;
     node.port.onmessage=({data})=>{
       if(!mic || mic.ctx!==ctx)return;
       const loud=Math.sqrt(data.reduce((sum,x)=>sum+x*x,0)/data.length);
       $('level').style.setProperty('--l',Math.min(loud*1000,100)+'%');
-      if(!blocks.length && loud<0.018){
-        tail.push(data);if(tail.length>5)tail.shift();return;
+      if(!blocks.length){
+        if(loud>=Math.max(.007,noise*3.25))onset++;
+        else {onset=0;noise=Math.max(.0006,noise*.95+loud*.05)}
+        if(onset<2){tail.push(data);if(tail.length>5)tail.shift();return}
+        blocks=tail;tail=[];quiet=0;voiced=1;onset=0;$('voice').textContent='正在听…';
       }
-      if(!blocks.length){blocks=tail;tail=[];quiet=0;$('voice').textContent='正在听…'}
-      blocks.push(data);quiet=loud<0.012?quiet+1:0;
+      blocks.push(data);quiet=loud<Math.max(.0035,noise*1.9)?quiet+1:0;
       if(!quiet){
-        lastVoice=performance.now();
+        voiced++;lastVoice=performance.now();
         if(prepared){
           send('end/'+prepared.id,'cancel','text/plain').catch(()=>{});
           prepared=null;
         }
       }
-      // Start read-only work after 64 ms. Never confirm if speech resumed.
-      if(quiet===2 && blocks.length>=9 && blocks.length<297 && !busy){
+      const hold=blocks.length-quiet>=48?16:10;
+      if(quiet===hold-6 && voiced>=4 && blocks.length<494 && !busy){
         const id=crypto.randomUUID();
         prepared={id,response:send('prepare/'+id,pcm(blocks,ctx.sampleRate),'audio/wav').catch(()=>null)};
       }
-      if(quiet>=5 || blocks.length>=300){
-        if(blocks.length>=12 && blocks.length<300){
+      if(quiet>=hold || blocks.length>=499){
+        if(voiced>=4 && blocks.length<499){
           if(prepared)send('end/'+prepared.id,'confirm','text/plain').catch(()=>{});
           act('',prepared?true:pcm(blocks,ctx.sampleRate),lastVoice,prepared);
         }
-        else if(blocks.length>=300)status('请用一句短指令');
+        else if(blocks.length>=499)status('请用一句短指令');
         prepared=null;blocks=[];$('voice').textContent='等待语音';
       }
     };

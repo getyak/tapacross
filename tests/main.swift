@@ -1,0 +1,35 @@
+import Foundation
+
+let speech = Speech()
+var prepared = Set<String>()
+var commits = 0
+var cancelled = 0
+speech.started = true
+speech.onChunk = { wav, id in
+  precondition(wav.prefix(4) == Data("RIFF".utf8))
+  prepared.insert(id)
+}
+speech.end = { id, confirm, _ in
+  precondition(prepared.remove(id) != nil)
+  if confirm { commits += 1 } else { cancelled += 1 }
+}
+func frames(_ n: Int, _ value: Int16) {
+  for _ in 0..<n { speech.feed([Int16](repeating: value, count: 512)) }
+}
+frames(30, 90)
+frames(1, 16000)
+frames(15, 90)
+precondition(commits == 0 && prepared.isEmpty)
+frames(15, 460)
+frames(9, 60)
+precondition(commits == 0 && prepared.count == 1)
+frames(45, 600)
+frames(13, 80)
+precondition(commits == 0 && cancelled == 1 && prepared.count == 1)
+frames(28, 620)
+frames(16, 80)
+precondition(commits == 1 && cancelled == 2 && prepared.isEmpty)
+frames(20, 700)
+frames(10, 50)
+precondition(commits == 2 && prepared.isEmpty)
+print("Speech gate OK • spike ignored, two pauses revoked, two utterances committed")

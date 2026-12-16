@@ -2,24 +2,29 @@
 
 A local command bar for a Mac and its USB-connected iPhone. Type a command or speak Mandarin. The Mac and phone can work concurrently. The Rust controller checks the response from each device before starting dependent steps. The native AppKit overlay and the browser console share the same local controller.
 
-[中文使用说明与双端实测](docs/sidehand.md) · [Initial phone experiments](docs/design.md) · [Credits](NOTICE.md) · [MIT](LICENSE)
+[语音与镜像实测](docs/voice-context.md) · [中文使用说明与双端实测](docs/sidehand.md) · [Initial phone experiments](docs/design.md) · [Credits](NOTICE.md) · [MIT](LICENSE)
 
 ## Quick start on macOS
 
-Use Rust 1.90+, Xcode command-line tools, curl and Homebrew whisper.cpp. Node.js and a ready [iPhone Use](https://github.com/zhongerxin/iPhone-use) installation with signed WebDriverAgent are required for phone commands. The Mac worker also works without a phone. This prototype supports a finite vocabulary. It has no general visual planner, cloud model or remote access.
+Use Rust 1.90+, Xcode command-line tools, curl and uv. Node.js and a ready [iPhone Use](https://github.com/zhongerxin/iPhone-use) installation with signed WebDriverAgent are required for phone commands. The Mac worker also works without a phone. This prototype supports a finite vocabulary. It has no general visual planner, cloud model or remote access.
 
 ```sh
-brew install whisper.cpp
+brew install uv
 cargo build --release --locked
-./scripts/model.sh
+./scripts/install-speech.sh
 ./scripts/native.sh
 open target/release/Sidehand.app
 ```
 
-The app runs in the menu bar. Use Control–Option–Space to toggle the panel. Press Return to submit text. Click the microphone to opt in to voice. Option-click it to record one utterance up to approximately 16 seconds and click the blue arrow to submit. Click the stop button to cancel or use the menu. A dispatched action can finish. Quit the panel from its menu to end services it started. For a browser-only session run `./scripts/start.sh` instead. Use one controller at a time. The development CLI and model directory retain the original VeloTap names for compatibility. The app is signed locally for development.
+The app runs in the menu bar. Click the phone icon for a floating read-only USB mirror. The title shows the current phone app and the footer tracks the Mac foreground app. Close it with ×. Use Control–Option–Space to toggle the panel. Press Return to submit text. Click the microphone to opt in to voice. Option-click it to record one utterance up to approximately 16 seconds and click the blue arrow to submit. Click the stop button to cancel or use the menu. A dispatched action can finish. Quit the panel from its menu to end services it started. For a browser-only session run `./scripts/start.sh` instead. Use one controller at a time. The development CLI and model directory retain the original VeloTap names for compatibility. The app is signed locally for development.
 
 | Try | Result |
 | --- | --- |
+| 现在在哪 | Read both foreground apps and the selected phone tab when available |
+| 手机底栏有什么 | List accessible tabs from the current screen |
+| 手机点底栏的世界时钟 | Check and tap the named tab only on the current screen |
+| 手机往下翻一页 | Swipe and check for a change in the visible rows |
+| 电脑下一个标签页 | Switch browser tabs with Accessibility permission and verify a title change |
 | 电脑当前应用 | Report the foreground application |
 | 电脑打开计算器，同时手机打开秒表 | Activate Calculator and select Stopwatch in Clock concurrently |
 | 电脑隐藏计算器，再手机世界时钟 | Hide Calculator, then switch to World Clock |
@@ -33,7 +38,7 @@ A parallel stage can partially succeed. Check the result before trying again. Ea
 
 The tested iPhone Use version was 0.3.16. Follow its setup instructions, run READY and open the live preview once. Sidehand reads that installation's local configuration and uses the same WDA session and operation lock. It never creates or signs a new phone session.
 
-The model script downloads the multilingual Whisper tiny model (~78 MB), checks SHA-256, and caches it locally. Open [the local console](http://127.0.0.1:18280/) in Chrome. Use the exact loopback address. Keep the iPhone unlocked and in portrait orientation. Click 打开时钟, then 显示手机画面, then 开启语音 to grant microphone access. Try **打开秒表** and **世界时钟**. Press Esc to stop listening, hide the preview and cancel pending steps. A tap already in flight can still finish. Ctrl-C in the terminal shuts down the launcher.
+The speech installer pins and verifies the SenseVoice model (~239 MB) under `~/.cache/sidehand`. It creates a private Python environment using uv. For the optional Whisper tiny backend, install whisper.cpp, run `./scripts/model.sh` and set `SIDEHAND_ASR=whisper` when launching the service. Allow Accessibility for Sidehand in System Settings only if browser navigation is needed. Open [the local console](http://127.0.0.1:18280/) in Chrome. Use the exact loopback address. Keep the iPhone unlocked and in portrait orientation. Click 打开时钟, then 显示手机画面, then 开启语音 to grant microphone access. Try **打开秒表** and **世界时钟**. Press Esc to stop listening, hide the preview and cancel pending steps. A tap already in flight can still finish. Ctrl-C in the terminal shuts down the launcher.
 
 Use the CLI directly for text. Quote each command. A single command joined by 再 is parsed in full before execution. Each step needs a verified result before the next one can begin.
 

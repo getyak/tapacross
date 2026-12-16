@@ -59,7 +59,14 @@ fn ms(start: Instant) -> u64 {
 impl Engine {
     pub fn attach() -> Result<Arc<Self>> {
         let phone = Arc::new(Phone::attach()?);
-        let profiles = Profile::load()?;
+        let mut profiles = Profile::load()?;
+        if std::env::var_os("VELOTAP_PROFILE").is_none() {
+            for p in crate::context::installed(&phone).unwrap_or_default() {
+                if !profiles.iter().any(|other| other.bundle == p.bundle) {
+                    profiles.push(p)
+                }
+            }
+        }
         let feed = frames::stream(phone.clone());
         Ok(Arc::new(Self {
             phone,
@@ -92,6 +99,20 @@ impl Engine {
         profile.layout(&self.phone.tree().await?)
     }
 
+    pub async fn environment(&self) -> Result<Value> {
+        ensure!(self.busy.try_lock().is_ok(), "正在操作");
+        self.phone.unlocked().await?;
+        let (id, mut name) = self.phone.active().await?;
+        if let Some(index) = self.profiles.iter().position(|p| p.bundle == id) {
+            let p = &self.profiles[index];
+            name = p.names[0].clone();
+            if !p.tabs.is_empty() {
+                self.active.store(index, Ordering::SeqCst);
+            }
+        }
+        Ok(json!({"phone":name,"bundle":id}))
+    }
+
     pub async fn run(&self, query: String, audio: Option<Vec<u8>>) -> Result<Value> {
         self.process(query, audio, None).await
     }
@@ -114,6 +135,9 @@ impl Engine {
         };
         let text_plan = if speech { None } else { Some(parse(&query)?) };
         let inspect_phone = text_plan.as_ref().is_none_or(|p| p[0].phone.is_some());
+        let skip_tree = text_plan
+            .as_ref()
+            .is_some_and(|p| matches!(p[0].phone, Some((_, Action::Open))));
         let interpret = async {
             let (q, action) = if let Some(wav) = audio {
                 let q = self.phone.transcribe(wav).await?;
@@ -145,7 +169,11 @@ impl Engine {
             let lock = self.phone.lock()?;
             self.feed.wake();
             self.phone.unlocked().await?;
-            let before = self.layout(&self.profiles[initial]).await;
+            let before = if skip_tree {
+                Ok(Value::Null)
+            } else {
+                self.phone.tree().await
+            };
             Ok::<_, anyhow::Error>(Some((gate, lock, before, ms(start))))
         };
         let work = async {
@@ -162,7 +190,7 @@ impl Engine {
         tokio::pin!(work);
         let (intent, guard) = if let Some(rx) = confirmation {
             let allow = async {
-                tokio::time::timeout(Duration::from_millis(500), rx)
+                tokio::time::timeout(Duration::from_secs(1), rx)
                     .await
                     .context("语音确认已超时")?
                     .context("已丢弃未说完的指令")
@@ -208,23 +236,29 @@ impl Engine {
                     let lock = self.phone.lock()?;
                     self.feed.wake();
                     self.phone.unlocked().await?;
-                    let mut snapshot = self.layout(profile).await;
+                    let mut snapshot = if op == Action::Open {
+                        Ok(Value::Null)
+                    } else {
+                        self.phone.tree().await
+                    };
                     if opened {
                         let deadline = Instant::now() + Duration::from_secs(2);
-                        while snapshot.is_err() && Instant::now() < deadline {
+                        while snapshot.as_ref().is_err() && Instant::now() < deadline {
                             self.check(epoch)?;
                             tokio::time::sleep(Duration::from_millis(55)).await;
-                            snapshot = self.layout(profile).await;
+                            snapshot = self.phone.tree().await;
                         }
                     }
                     (gate, lock, snapshot, ms(start))
                 };
                 self.dispatched.fetch_add(1, Ordering::SeqCst);
                 let mut r = self
-                    .step(profile, op, before, read_ms, epoch, start)
+                    .navigate(profile, op, before, read_ms, epoch, start)
                     .await?;
                 r["device"] = json!("iPhone");
-                self.active.store(index, Ordering::SeqCst);
+                if !profile.tabs.is_empty() && r.get("ambient").is_none() {
+                    self.active.store(index, Ordering::SeqCst);
+                }
                 Ok(Some(r))
             };
             let computer = async {
@@ -284,6 +318,138 @@ impl Engine {
         }
         Ok(last)
     }
+    async fn navigate(
+        &self,
+        profile: &Profile,
+        op: Action,
+        before: Result<Value>,
+        mut read_ms: u64,
+        epoch: u64,
+        start: Instant,
+    ) -> Result<Value> {
+        use crate::context;
+        self.check(epoch)?;
+        if op == Action::Open {
+            if self.phone.foreground().await? != profile.bundle {
+                self.check(epoch)?;
+                self.phone.activate(&profile.bundle).await?;
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while self.phone.foreground().await? != profile.bundle {
+                    ensure!(Instant::now() < deadline, "未能核实前台应用");
+                    self.check(epoch)?;
+                    tokio::time::sleep(Duration::from_millis(70)).await;
+                }
+            }
+            return Ok(json!({"verified":true,"verified_ms":ms(start),"opened":profile.names[0]}));
+        }
+        let mut raw = before?;
+        if ms(start).saturating_sub(read_ms) > 215 {
+            raw = self.phone.tree().await?;
+            read_ms = ms(start);
+        }
+        let (bundle, title) = context::root(&raw)?;
+        let actual = self.profiles.iter().find(|p| p.bundle == bundle);
+        match op {
+            Action::Options => {
+                let live = context::tabs(&raw)?;
+                let selected = actual.filter(|p| !p.tabs.is_empty()).unwrap_or(&live);
+                let layout = selected.layout(&raw)?;
+                let labels = layout
+                    .tabs
+                    .iter()
+                    .map(|b| selected.tabs[b.id][0].as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                return Ok(
+                    json!({"target":labels,"ambient":true,"verified":true,"verified_ms":ms(start)}),
+                );
+            }
+            Action::Current => {
+                let name = actual.map_or(title, |p| p.names[0].clone());
+                let live = context::tabs(&raw).ok();
+                let selected = actual
+                    .filter(|p| !p.tabs.is_empty())
+                    .or(live.as_ref())
+                    .and_then(|p| {
+                        p.layout(&raw).ok().and_then(|l| {
+                            l.tabs
+                                .iter()
+                                .find(|b| b.selected)
+                                .map(|b| p.tabs[b.id][0].clone())
+                        })
+                    });
+                let target = selected.map_or(name.clone(), |s| format!("{name} · {s}"));
+                return Ok(
+                    json!({"target":target,"ambient":true,"verified":true,"verified_ms":ms(start)}),
+                );
+            }
+            Action::Home => {
+                self.check(epoch)?;
+                self.phone.home().await?;
+                let until = Instant::now() + Duration::from_secs(2);
+                while self.phone.foreground().await? != "com.apple.springboard" {
+                    ensure!(Instant::now() < until, "主屏幕未确认");
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                return Ok(
+                    json!({"target":"主屏幕","ambient":true,"verified":true,"verified_ms":ms(start)}),
+                );
+            }
+            Action::Scroll(down) => {
+                let (id, w, h, rows) = context::viewport(&raw)?;
+                self.check(epoch)?;
+                ensure!(self.phone.foreground().await? == id, "应用已切换，未滚动");
+                self.check(epoch)?;
+                self.phone.scroll(w, h, down).await?;
+                let (after, _, _, new) = context::viewport(&self.phone.tree().await?)?;
+                ensure!(id == after && rows != new, "已发送滚动，页面变化未确认");
+                return Ok(
+                    json!({"target":if down{"向下阅读"}else{"向上阅读"},"ambient":true,"verified":true,"verified_ms":ms(start)}),
+                );
+            }
+            Action::VisibleTab(_) | Action::Next | Action::Previous => {
+                let live = context::tabs(&raw)?;
+                let selected = if let Some(p) = actual.filter(|p| !p.tabs.is_empty()) {
+                    p
+                } else {
+                    &live
+                };
+                let act = if let Action::VisibleTab(label) = op {
+                    let tab = selected
+                        .tabs
+                        .iter()
+                        .position(|v| v.iter().any(|s| s.to_lowercase().replace(' ', "") == label))
+                        .context("当前底栏没有这个标签")?;
+                    Action::Tab(tab)
+                } else {
+                    op
+                };
+                let mut r = self
+                    .step(selected, act, selected.layout(&raw), read_ms, epoch, start)
+                    .await?;
+                r["ambient"] = json!(true);
+                return Ok(r);
+            }
+            _ => {}
+        }
+        if profile.bundle != bundle && matches!(op, Action::Tab(_)) {
+            self.check(epoch)?;
+            self.phone.activate(&profile.bundle).await?;
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                self.check(epoch)?;
+                raw = self.phone.tree().await?;
+                if profile.layout(&raw).is_ok() {
+                    break;
+                }
+                ensure!(Instant::now() < until, "未能确认应用底栏");
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            read_ms = ms(start);
+        }
+        self.step(profile, op, profile.layout(&raw), read_ms, epoch, start)
+            .await
+    }
     async fn step(
         &self,
         profile: &Profile,
@@ -295,22 +461,6 @@ impl Engine {
     ) -> Result<Value> {
         let mut feed = self.feed.clone();
         self.check(epoch)?;
-        if action == Action::Open {
-            if self.phone.foreground().await? != profile.bundle {
-                self.check(epoch)?;
-                self.phone.activate(&profile.bundle).await?;
-                let deadline = Instant::now() + Duration::from_secs(3);
-                while self.phone.foreground().await? != profile.bundle && Instant::now() < deadline
-                {
-                    tokio::time::sleep(Duration::from_millis(80)).await;
-                }
-            }
-            ensure!(
-                self.phone.foreground().await? == profile.bundle,
-                "app did not become active"
-            );
-            return Ok(json!({"verified":true,"verified_ms":ms(start),"opened":profile.names[0]}));
-        }
         let frame = frames::fresh(&mut feed).await?;
         let mut layout = before?;
         if ms(start) - read_ms > 220 {
@@ -354,8 +504,19 @@ impl Engine {
             if !agrees(&frame) {
                 // A system snapshot sometimes leads the 10 Hz stream. Recheck only reads.
                 self.check(epoch)?;
-                let new = frames::newer(&mut feed, frame.seq).await?;
-                ensure!(agrees(&new), "画面与选中项不一致，未点击");
+                // The opening animation can lag the accessibility tree by
+                // several frames. Wait for agreement without sending a tap.
+                let deadline = Instant::now() + Duration::from_millis(850);
+                let mut seq = frame.seq;
+                loop {
+                    self.check(epoch)?;
+                    let new = frames::newer(&mut feed, seq).await?;
+                    if agrees(&new) {
+                        break;
+                    }
+                    ensure!(Instant::now() < deadline, "画面与选中项不一致，未点击");
+                    seq = new.seq;
+                }
                 let latest = self.layout(profile).await?;
                 ensure!(latest == layout, "页面已变化，未点击");
                 resynced = true;

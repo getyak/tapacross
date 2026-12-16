@@ -1,10 +1,13 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-for tool in cargo node whisper-server; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
+for tool in cargo node; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
 cargo build --locked --release
 scripts/native.sh
-scripts/model.sh
+if [ "${SIDEHAND_ASR:-auto}" = whisper ] || ! test -f "$HOME/.cache/sidehand/asr/ready";then
+    command -v whisper-server >/dev/null || { echo "Run scripts/install-speech.sh or install whisper.cpp";exit 1; }
+    scripts/model.sh
+fi
 scripts/speech.sh >/dev/null 2>&1 &
 speech=$!
 trap 'kill "$speech" 2>/dev/null || true' EXIT
