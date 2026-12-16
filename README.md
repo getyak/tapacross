@@ -6,7 +6,7 @@ A Rust runtime for voice-driven automation on macOS and a USB-connected iPhone. 
 
 ## Build
 
-Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.5.2 was tested with Codex CLI 0.163.0.
+Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.6.0 was tested with Codex CLI 0.163.0.
 
 ```sh
 git clone https://github.com/getyak/tapacross.git
@@ -41,7 +41,12 @@ Rust / Axum + Tokio
        |-- native worker ---> macOS Accessibility / Vision
        |-- Node.js worker --> Playwright / Chrome
        |-- HTTP ------------> WebDriverAgent
-       +-- USB frame feed <-- iPhone Use bridge
+       |-- USB frame feed <-- iPhone Use bridge
+       +-- acknowledged events --> SwiftUI reader, mirror and overlays
+                                         |
+                                  immutable .tapnote revisions
+                                         |
+                                  devicectl <--> iOS companion
 ```
 
 ### Turn lifecycle
@@ -59,7 +64,7 @@ The [frame reader](src/frames.rs) keeps only the newest JPEG in a Tokio watch ch
 
 ## Tool interfaces
 
-[Tool schemas](src/agent.rs) define the operations available to the model. These are internal calls. The HTTP API accepts text or audio turns.
+[Tool schemas](src/agent.rs) define the operations available to the model. The same registry drives direct local calls and model-selected calls.
 
 | Tool | Execution path |
 | --- | --- |
@@ -69,6 +74,32 @@ The [frame reader](src/frames.rs) keeps only the newest JPEG in a Tokio watch ch
 | `youtube` | [Browser adapter](native/YouTube.swift) selects video links and checks scroll movement. The [caption reader](src/video.rs) matches the video ID before and after fetching subtitles and caches the last track by ID and language. |
 | `together` | Runs independent `computer` and `iphone` operations concurrently with `tokio::join!`. |
 | `pause_listening` | Signals the native client to stop listening. |
+| `find`, `check` | Fetch a live observation and optionally match a literal string in it. Semantic interpretation belongs to the caller. |
+| `act` | Dispatch an ordered array of device operations and return per-step receipts. Stops on an error or an explicitly unverified result. |
+| `say`, `present` | Send status text, reader pages, drafts, choices, anchored annotations and preview requests to the native client. |
+| `draw` | Replace marks by ID on a board, the Mac screen or the phone mirror. |
+| `task` | Delegate a goal to an independent model session. Inspect, amend, stop or resume by task ID. |
+
+### Presentation and state
+
+[Workspace](src/workspace.rs) holds a process-local event queue. The [native client](native/Desk.swift) long-polls with the last sequence it consumed. A queued receipt does not confirm presentation or a write. Only one native client should acknowledge the queue. A web-only controller cannot render native events. The task list coalesces pending snapshots. A generation check discards late completions after cancellation. Amend and resume start a new worker with the original goal, amendments and last result. Tasks and unaccepted pages are session-local.
+
+Routine phone reads leave the mirror closed. Explicit previews request frames. The reader opens without activating the Mac app and queues results during editing. Pinning holds the current page. Use the viewfinder button to read accessible phone text directly, with local OCR as a fallback. Summary requests send that page to the configured model. An [anchored annotation](native/Margin.swift) needs a unique visible Accessibility match. Ambiguity falls back to the reader. Scrolls, focus changes or invalid geometry dismiss the margin note.
+
+Draw coordinates are flat `[x, y, ...]` pairs on a 0–1000 scale from the top left. Rectangles use opposite corners. Mirror marks are Mac overlays. They do not inject UI into other iOS apps. The [shared canvas](native/Canvas.swift) renders editable ink on both platforms.
+
+### Optional iPhone companion
+
+Build on a Mac with full Xcode, a paired development device, and an Apple Development identity. Set `DEV_TEAM`, `DEV_SIGN` and `DEV_PROFILE` locally. The profile must cover the device and `com.getyak.tapacross.pocket`.
+
+```sh
+./companion/build.sh
+xcrun devicectl device install app --device "$PHONE_ID" target/pocket/TapAcross.app
+```
+
+The [transfer adapter](native/PocketLink.swift) selects the device from the iPhone Use configuration and respects its pause state and operation lock. Saving to iPhone first commits a local revision, copies the file into the app container, and compares a read-back byte for byte. Import from the notebook tab brings new revisions back to the Mac. Editing either copy creates a child revision. Diverging branches are preserved for manual selection. There is no cloud relay, live merge or background transfer daemon.
+
+Files live in `~/Library/Application Support/Sidehand/Pages` and the companion's Documents directory. They contain readable JSON with the source, body and vector marks. The phone saves edited content when backgrounded. Keep private notes off shared test devices.
 
 ### Local API
 
@@ -82,6 +113,9 @@ curl --noproxy '*' -fsS -X POST http://127.0.0.1:18280/api/status \
 
 | POST route | Contract |
 | --- | --- |
+| `/api/tools` | List current model tool schemas. |
+| `/api/tool` | Dispatch a structured call such as `{"name":"iphone","args":{"op":"read"}}` without a planning turn. |
+| `/api/presentation` | Native client only. Long poll with `{"ack":0}`, then acknowledge the last processed event. |
 | `/api/text` | JSON body such as `{"text":"Which app is in front?"}`. Returns the completed turn and tool events. |
 | `/api/voice` | A complete PCM WAV utterance. Bypasses the microphone endpoint detector. |
 | `/api/prepare/{id}` and `/api/end/{id}` | Start provisional recognition and finish it with a matching `confirm` or `cancel` body on a separate request. Use a UUID for `{id}`. |
@@ -90,7 +124,13 @@ curl --noproxy '*' -fsS -X POST http://127.0.0.1:18280/api/status \
 
 **Trust boundary.** The [HTTP guard](src/web.rs) checks Host, Origin, and a custom header. Local processes can supply all three. Keep both services on loopback. Audio and JPEG frames stay local. Confirmed transcripts, app names, and requested tool results can reach ChatGPT, including page text, OCR output, and captions. Tools can modify real accounts.
 
+### MCP over stdio
+
+Run `python3 scripts/tapacross-mcp.py` from a trusted MCP host with the controller running. The bridge exports the live registry with a `tapacross_` prefix plus `observe`, `run_task`, `tasks`, `task_status`, `point`, `decide`, `stop`, `set_mode` and `device`. Point places a visual marker. Decide returns literal matches and the underlying observation. Stop interrupts the controller, including other jobs. A transport timeout leaves execution uncertain. Recheck before retrying a write.
+
 ## Latency
+
+In a 0.6.0 native harness, four requests for the same static companion page took **270, 121, 120 and 118 ms** from the scan action to the notebook model. The first request opened the panel. Later requests recognized unchanged content. These timings exclude screen composition, microphone capture and model inference. A separate warm text turn reached `iphone.read` at 5,813 ms, queued `present.read` at 12,008 ms and finished at 17,447 ms. These are individual measurements on one phone.
 
 One warm-session trace from 0.5.1, using a synthetic Mandarin WAV and a physical iPhone. The request advanced a video feed by one swipe. The trace excludes microphone capture and endpoint detection.
 
@@ -114,6 +154,8 @@ Proposed work, in implementation order. The checks below define how each change 
 | 2. Reduce time to first action | Replay identical transcripts and tool schemas against available model and service tier combinations. Prewarm workers while the microphone is active. | Compare time to first correct dispatch, wrong-device rate, and tool calls per task against the current configuration. |
 | 3. Verify screen transitions | Bind OCR targets to a frame sequence and foreground bundle. Compare stable UI landmarks before and after a gesture. | Replay stale frames, delayed animations, modal overlays, and duplicate calls. One requested swipe should advance exactly one item. |
 | 4. Recover USB sessions | Detect a replaced WDA session, retire the old frame stream, and reacquire the device lock before accepting new actions. | Disconnect during a write and reconnect without restarting the app. An uncertain write must never replay automatically. |
+| 5. Resume after process restart | Persist task receipts and explicit checkpoints locally. | Recover unfinished goals without replaying an unverified action. |
+| 6. Cross-device revision UI | Group revisions by page ID and expose parent comparisons. | Edit both copies offline, import twice and retain both branches. |
 
 ## Tests
 
@@ -122,6 +164,8 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 swiftc native/Audio.swift tests/main.swift -o target/gatecheck
 target/gatecheck
+swiftc native/Canvas.swift tests/Pages.swift -o target/pagecheck
+target/pagecheck
 ```
 
 The optional integration tests require the dependencies installed above. The speech fixtures use FFmpeg and the macOS Tingting voice. The Chrome test brings a temporary profile to the foreground and checks that inactive tabs and input values stay out of the page snapshot.

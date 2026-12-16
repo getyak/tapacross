@@ -7,6 +7,7 @@ mod mac;
 mod phone;
 mod video;
 mod web;
+mod workspace;
 use anyhow::{Result, ensure};
 #[tokio::main]
 async fn main() -> Result<()> {

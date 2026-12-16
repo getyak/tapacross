@@ -13,7 +13,7 @@ final class Bar: NSPanel {
   override func cancelOperation(_ sender: Any?) { controller.stop() }
 }
 typealias Reply = [String: Any]
-final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+@MainActor final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   let panel = Bar(
     contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
     defer: false)
@@ -27,29 +27,45 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   let submit = NSButton()
   let phoneButton = NSButton()
   lazy var mirror = Mirror()
-  lazy var videoSummary = VideoSummary()
+  let deskButton = NSButton()
+  lazy var desk = Desk()
+  @objc func scanPhone() { desk.scan() }
+  @objc func toggleDesk() { desk.toggle() }
   @objc func toggleMirror() {
-    if mirror.isVisible { mirror.hide() } else { mirror.show() }
+    if mirror.isVisible {
+      mirror.hide()
+    } else {
+      mirror.show()
+      desk.align()
+    }
   }
   let speech = Speech()
   let runtime = Runtime()
   var testing = false
   var lastWarm = 0.0
   private var latestEpoch = 0
+  var currentEpoch: Int { latestEpoch }
   private var tracking = 0
   private var responseText = ""
-  private var appliedMirror: Int?
+  private var appliedMirror: String?
   private var seenStatus = ""
   private var voiceClock: NSObjectProtocol?
   private var partials = [Data]()
   private func mirrorUpdate(_ reply: Reply) {
     guard let show = reply["mirror"] as? Bool else { return }
     let epoch = reply["epoch"] as? Int ?? latestEpoch
-    guard appliedMirror != epoch else { return }
-    appliedMirror = epoch
-    if show { mirror.show() } else { mirror.hide() }
+    let key = String(epoch) + String(show)
+    guard appliedMirror != key else { return }
+    appliedMirror = key
+    if show {
+      mirror.show()
+      desk.align()
+    } else {
+      mirror.hide()
+    }
   }
   func monitor() {
+    desk.begin()
     tracking += 1
     let stamp = tracking
     func poll() {
@@ -85,7 +101,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   @objc func freshSession() {
     stop()
     responseText = ""
-    videoSummary.hide()
+    desk.hide()
     post("reset") { [weak self] _ in self?.show() }
   }
   func releaseClock() {
@@ -104,6 +120,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   func applicationWillTerminate(_ notification: Notification) {
     speech.stop()
     releaseClock()
+    if desk.book.edited { desk.book.save() }
     runtime.stop()
   }
   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -114,8 +131,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   var active = Set<String>()
   var listening = false
   var working = false
-  var origin: String { "http://127.0.0.1:18280" }
-  func post(
+  nonisolated var origin: String { "http://127.0.0.1:18280" }
+  nonisolated func post(
     _ path: String, _ body: Data = Data(), _ type: String = "application/json",
     _ reply: ((Reply) -> Void)? = nil
   ) {
@@ -169,6 +186,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     field.usesSingleLineMode = true
     headline.font = .systemFont(ofSize: 12, weight: .medium)
     headline.lineBreakMode = .byTruncatingTail
+    button(deskButton, "sidebar.right", "阅读栏和白板", #selector(toggleDesk))
     button(phoneButton, "iphone", "显示或隐藏 iPhone", #selector(toggleMirror))
     button(mic, "mic", "点按连续听，按住 ⌥ 点击录整句", #selector(toggleMic))
     button(close, "xmark.circle.fill", "收起搭手", #selector(toggle))
@@ -182,7 +200,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     button(submit, "arrow.up.circle.fill", "提交整句", #selector(sendRecording))
     submit.contentTintColor = .systemBlue
     submit.keyEquivalent = "\r"
-    [field, headline, mic, halt, submit, phoneButton].forEach { bar.addSubview($0) }
+    [field, headline, mic, halt, submit, phoneButton, deskButton].forEach { bar.addSubview($0) }
     [orb, bar, close].forEach { root.addSubview($0) }
     item.button?.image = NSImage(
       systemSymbolName: "waveform.circle", accessibilityDescription: "搭手")
@@ -190,7 +208,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     for (name, sel) in [
       ("显示或收起搭手    ⌃⌥空格", #selector(toggle)), ("开始或结束语音", #selector(toggleMic)),
       ("录完整句，手动提交", #selector(manualMic)), ("显示或隐藏 iPhone", #selector(toggleMirror)),
-      ("查看最近回复", #selector(lastReply)), ("新对话", #selector(freshSession)),
+      ("读取手机当前页", #selector(scanPhone)), ("阅读栏和白板", #selector(toggleDesk)),
+      ("查看最近回复", #selector(lastReply)),
+      ("新对话", #selector(freshSession)),
       ("打开控制台", #selector(consolePage)), ("停止", #selector(stop)), ("退出悬浮窗", #selector(quit)),
     ] {
       let action = menu.addItem(withTitle: name, action: sel, keyEquivalent: "")
@@ -257,6 +277,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
       return
     }
     show()
+    desk.connect()
     if CommandLine.arguments.contains("--show-phone") { mirror.show() }
     post("info") { [weak self] reply in
       guard let self, reply["service"] as? String != "sidehand" else { return }
@@ -311,7 +332,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     bar.layer?.cornerRadius = 22
     bar.layer?.borderWidth = 1.2
     bar.layer?.borderColor = NSColor.systemBlue.withAlphaComponent(0.32).cgColor
-    field.frame = NSRect(x: 18, y: 12, width: 199, height: 20)
+    field.frame = NSRect(x: 18, y: 12, width: 163, height: 20)
+    deskButton.frame = NSRect(x: 187, y: 7, width: 30, height: 30)
     phoneButton.frame = NSRect(x: 220, y: 7, width: 30, height: 30)
     mic.frame = NSRect(x: 250, y: 7, width: 30, height: 30)
     close.frame = NSRect(x: 2, y: 33, width: 18, height: 18)
@@ -320,6 +342,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
       panel.makeFirstResponder(field)
     } else {
       panel.orderFrontRegardless()
+    }
+  }
+  func brief(_ text: String) {
+    indicate(text)
+    let stamp = revision
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+      guard let self, self.revision == stamp, !self.working else { return }
+      if self.listening { self.indicate("正在听") } else { self.show() }
     }
   }
   func indicate(_ text: String) {
@@ -335,14 +365,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     headline.toolTip = text
     let extra: CGFloat = speech.manual ? 26 : 0
     submit.isHidden = !speech.manual
-    let w = min(364, max(84, ceil(headline.intrinsicContentSize.width) + 45 + extra))
-    submit.frame = NSRect(x: w - 52, y: 2, width: 23, height: 23)
+    let w = min(364, max(113, ceil(headline.intrinsicContentSize.width) + 71 + extra))
+    deskButton.frame = NSRect(x: w - 52, y: 2, width: 23, height: 23)
+    submit.frame = NSRect(x: w - 78, y: 2, width: 23, height: 23)
     place(w + 10, 88)
     bar.frame = NSRect(x: 5, y: 2, width: w, height: 27)
     bar.layer?.cornerRadius = 13.5
     bar.layer?.borderWidth = 0.6
     bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.42).cgColor
-    headline.frame = NSRect(x: 12, y: 6, width: w - 40 - extra, height: 16)
+    headline.frame = NSRect(x: 12, y: 6, width: w - 66 - extra, height: 16)
     halt.frame = NSRect(x: w - 26, y: 2, width: 23, height: 23)
     orb.frame.origin = NSPoint(x: (w + 10 - 58) / 2, y: 26)
     if anim == nil {
@@ -357,10 +388,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     tracking += 1
     working = false
     mirrorUpdate(result)
-    if let metadata = result["sidebar"] as? Reply, let title = metadata["title"] as? String,
+    if result["presented"] as? Bool != true,
       let text = result["answer"] as? String, !text.isEmpty, result["stopped"] as? Bool != true
     {
-      videoSummary.show(title: title, text: text)
+      let meta = result["sidebar"] as? Reply
+      if meta != nil || text.count > 85 {
+        desk.receive([
+          "op": "read", "title": meta?["title"] as? String ?? "搭手回复",
+          "source": meta == nil ? "搭手" : "YouTube · " + (meta?["id"] as? String ?? ""),
+          "text": text,
+        ])
+      }
     }
     if testing {
       print(String(data: try! JSONSerialization.data(withJSONObject: result), encoding: .utf8)!)
@@ -394,9 +432,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty, !working else { return }
     field.stringValue = ""
+    submitText(text, label: text)
+  }
+  func submitText(_ text: String, label: String) {
     let mark = generation
     working = true
-    indicate(text)
+    indicate(label)
     monitor()
     post("text", try! JSONSerialization.data(withJSONObject: ["text": text]), "application/json") {
       [weak self] reply in
@@ -422,6 +463,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     releaseClock()
     speech.stop()
     mirror.hide()
+    desk.cancel()
     post("stop")
     show()
   }
@@ -493,7 +535,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   }
 }
 let app = NSApplication.shared
-let controller = Controller()
+let controller = MainActor.assumeIsolated { Controller() }
 app.setActivationPolicy(.accessory)
 app.delegate = controller
 app.run()

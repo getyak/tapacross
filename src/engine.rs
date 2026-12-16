@@ -41,6 +41,7 @@ impl Pending {
     }
 }
 pub struct Engine {
+    pub(crate) workspace: Arc<crate::workspace::Workspace>,
     pub phone: Arc<Phone>,
     vision: crate::mac::Desktop,
     pub(crate) subtitles: Mutex<Option<(String, String, String)>>,
@@ -86,6 +87,7 @@ impl Engine {
         }
         let feed = frames::stream(phone.clone());
         Ok(Arc::new(Self {
+            workspace: Default::default(),
             phone,
             desktop: Default::default(),
             vision: Default::default(),

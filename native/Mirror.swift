@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// One outstanding frame request per visible panel. Discard late replies
 /// across pause / resume and drop the last decoded image on disconnect.
@@ -6,6 +7,37 @@ final class Mirror: NSObject, NSWindowDelegate {
   private let window = NSPanel(
     contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered,
     defer: false)
+  private var ink: NSHostingView<InkLayer>?
+  private var bundle: String?
+  func place(beside other: NSRect?) {
+    guard let screen = window.screen ?? NSScreen.main else { return }
+    let bounds = screen.visibleFrame
+    let edge = other?.minX ?? bounds.maxX
+    window.setFrameOrigin(
+      NSPoint(
+        x: max(bounds.minX + 8, edge - window.frame.width - 14),
+        y: bounds.midY - window.frame.height / 2))
+  }
+  func paint(_ marks: [Ink]) {
+    ink?.removeFromSuperview()
+    ink = nil
+    guard !marks.isEmpty else { return }
+    let v = NSHostingView(rootView: InkLayer(marks: marks, animate: true))
+    v.frame = picture.bounds
+    picture.addSubview(v)
+    ink = v
+    fit()
+  }
+  private func fit() {
+    guard let ink, let image = picture.image, image.size.width > 0, image.size.height > 0 else {
+      return
+    }
+    let r = min(picture.bounds.width / image.size.width, picture.bounds.height / image.size.height)
+    let size = NSSize(width: image.size.width * r, height: image.size.height * r)
+    ink.frame = NSRect(
+      x: (picture.bounds.width - size.width) / 2, y: (picture.bounds.height - size.height) / 2,
+      width: size.width, height: size.height)
+  }
   private let picture = NSImageView()
   private let title = NSTextField(labelWithString: "iPhone")
   private let status = NSTextField(labelWithString: "正在连接")
@@ -91,6 +123,8 @@ final class Mirror: NSObject, NSWindowDelegate {
     window.orderOut(nil)
   }
   private func reset(_ text: String) {
+    paint([])
+    bundle = nil
     picture.image = nil
     data = nil
     seq = "0"
@@ -122,6 +156,10 @@ final class Mirror: NSObject, NSWindowDelegate {
       let stamp = token
       controller.post("context") { [weak self] obj in
         guard let self, self.token == stamp, self.picture.image != nil else { return }
+        if let id = obj["bundle"] as? String {
+          if let old = self.bundle, old != id { self.paint([]) }
+          self.bundle = id
+        }
         if let name = obj["phone"] as? String { self.title.stringValue = "iPhone  ·  " + name }
       }
     }
@@ -145,6 +183,7 @@ final class Mirror: NSObject, NSWindowDelegate {
         {
           if bytes != self.data, let img = NSImage(data: bytes) {
             self.picture.image = img
+            self.fit()
             self.data = bytes
           }
           self.seq = index

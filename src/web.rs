@@ -105,9 +105,17 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      .route("/app.js",get(||async{([("content-type","text/javascript")],include_str!("../static/app.js"))}))
      .route("/listen.js",get(||async{([("content-type","text/javascript")],include_str!("../static/listen.js"))}))
      .route("/style.css",get(||async{([("content-type","text/css")],include_str!("../static/style.css"))}))
+     .route("/api/presentation",post(|State(e):App,Json(t):Json<serde_json::Value>|async move{Json(e.workspace.poll(t["ack"].as_u64().unwrap_or_default()).await)}))
+     .route("/api/tools",post(||async{Json(crate::agent::registry())}))
+     .route("/api/tool",post(|State(e):App,Json(t):Json<serde_json::Value>|async move{
+        let epoch=e.epoch.load(std::sync::atomic::Ordering::SeqCst);
+        let r=e.agent.device(&e,epoch,t["name"].as_str().unwrap_or_default(),&t["args"]).await;
+        if let Ok(v)=&r && let Some(show)=v["mirror"].as_bool(){e.workspace.emit(json!({"op":if show{"preview"}else{"hide"}}));}
+        output(r)
+     }))
      .route("/api/frame",post(frame))
      .route("/api/status",post(|State(e):App|async move{Json(e.agent.status())}))
-     .route("/api/reset",post(|State(e):App|async move{e.stop();e.agent.reset().await;e.subtitles.lock().await.take();Json(json!({"reset":true}))}))
+     .route("/api/reset",post(|State(e):App|async move{e.workspace.cancel();e.stop();e.agent.reset().await;e.subtitles.lock().await.take();Json(json!({"reset":true}))}))
      .route("/api/desktop",post(|State(e):App|async move{output(e.desktop.run("front").await)}))
      .route("/api/context",post(|State(e):App|async move{output(e.environment().await)}))
      .route("/api/warm",post(|State(e):App|async move{
@@ -118,7 +126,7 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
         let cards=e.profiles.iter().filter(|p|!p.tabs.is_empty()).map(|p| json!({"name":p.names[0],"tabs":p.tabs.iter().map(|a|&a[0]).collect::<Vec<_>>()})).collect::<Vec<_>>();
         Json(json!({"service":"sidehand","name":e.profiles[e.selected()].names[0],"profiles":cards,"active":e.selected()}))
      }))
-     .route("/api/stop",post(|State(e):App|async move{Json(json!({"stopped":true,"epoch":e.stop()}))}))
+     .route("/api/stop",post(|State(e):App|async move{e.workspace.cancel();Json(json!({"stopped":true,"epoch":e.stop()}))}))
      .route("/api/text",post(|State(e):App,Json(t):Json<Text>|async move{output(e.run(t.text,None).await)}))
      .route("/api/prepare/{id}",post(|State(e):App,Path(id):Path<String>,b:Bytes|async move{
         let result=async {
