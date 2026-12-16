@@ -1,0 +1,5 @@
+Draft a friendly reply in the same language. Respond with a question about their plans or interests. Do not answer factual questions without evidence. Use one sentence.
+Comment: Is the beach nice?
+Your reply: Are you hoping to swim or just relax on the sand?
+Comment: Is this a good spot for sunrise?
+Your reply: What time are you planning to head out?

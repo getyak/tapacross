@@ -1,68 +1,49 @@
-# VeloTap 在真机上怎么跑
+# The first iPhone executor
 
-在 Mac 上说「打开秒表」，USB 连接的 iPhone 切到秒表页。手机上的计时不会启动。第一版只覆盖时钟和 App Store 的导航，先把每一次点击花了多久、点完到了哪一页测清楚。
+VeloTap was the original phone-only prototype. This note documents its timing boundaries. See the [current architecture](../README.md#architecture) for the implementation in use today.
 
-## 720 毫秒花在哪
+## A 720 ms Clock transition
 
-取[第三轮原始记录](clock-final.jsonl)里的一次「打开秒表」。时间从 Rust 收到完整语音算起。
+One [Stopwatch replay](../benchmarks/legacy/zh/clock-final.jsonl) illustrates why the durations cannot be summed. The clock starts when Rust receives the **complete audio file**.
 
-| 时间 | 这时发生了什么 |
+| Elapsed | Observation |
 | ---: | --- |
-| 0 ms | 同时把音频交给本机 whisper.cpp，向手机请求界面树 |
-| 103 ms | 收到界面树，找到当前选中的标签和秒表按钮 |
-| 120 ms | 得到「打开秒表」的转写，两项工作都已完成 |
-| 135 ms | 核对时钟高亮位置，向 WebDriverAgent 发一次点击 |
-| 621 ms | 点击请求返回 |
-| 720 ms | 重新读取界面树，确认秒表已选中 |
+| 103 ms | The prefetch returned the current UI. |
+| 120 ms | Local transcription finished. |
+| 135 ms | The executor issued a tap using the observed button bounds. |
+| 621 ms | The phone acknowledged the gesture. |
+| 720 ms | The selected tab matched the request. |
 
-这次等待点击回执就用了 486 毫秒。第三轮 12 条语音里，这一段用了 453 至 558 毫秒。Rust 适合把语音、画面和手机操作调度到一起。没有同条件的其他语言对照，无法说换成 Rust 本身省了多少时间。
+The [phone adapter](../src/phone.rs) reused the local iPhone Use session, pause signal and operation lock. The [frame reader](../src/frames.rs) retained the latest frame. The executor checked the foreground app and orientation before resolving a label. Clock additionally exposed an orange selection highlight. The App Store used structural evidence alone. Missing visual samples are not evidence of a frame change.
 
-## 真机数据
+## Repeated trials
 
-测试用同一台 Mac 和一台竖屏 iPhone。每组从秒表切到计时器，再从闹钟回到世界时钟，循环三遍。文字和音频接口都从收到完整输入算到结果核实。语音来自 macOS Tingting，在本机重复播放。分位数只统计成功样本，按最近秩取值。每组只有 12 条，P95 就是该组成功样本的最大值。
+One Mac and a portrait iPhone cycled through Stopwatch, Timer, Alarms and World Clock three times per input mode. Speech used the macOS Tingting voice. Percentiles use nearest rank over successes. At this sample size P95 is the slowest success.
 
-| 记录 | 输入 | 正确切换 | 一秒内确认 | P50 / P95（毫秒） |
+| Run | Input | Correct | Under 1 s | P50 / P95 (ms) |
 | --- | --- | ---: | ---: | ---: |
-| [第一轮](clock-bench.jsonl) | 文字 | 12/12 | 12/12 | 714 / 809 |
-| 第一轮 | 音频 | 12/12 | 9/12 | 856 / 1167 |
-| [第二轮](clock-retest.jsonl) | 文字 | 12/12 | 12/12 | 700 / 834 |
-| 第二轮 | 音频 | 11/12 | 10/12 | 749 / 1181 |
-| [第三轮](clock-final.jsonl) | 文字 | 12/12 | 12/12 | 705 / 858 |
-| 第三轮 | 音频 | 12/12 | 12/12 | 720 / 860 |
+| [1](../benchmarks/legacy/zh/clock-bench.jsonl) | Text | 12/12 | 12/12 | 714 / 809 |
+| 1 | Audio | 12/12 | 9/12 | 856 / 1167 |
+| [2](../benchmarks/legacy/zh/clock-retest.jsonl) | Text | 12/12 | 12/12 | 700 / 834 |
+| 2 | Audio | 11/12 | 10/12 | 749 / 1181 |
+| [3](../benchmarks/legacy/zh/clock-final.jsonl) | Text | 12/12 | 12/12 | 705 / 858 |
+| 3 | Audio | 12/12 | 12/12 | 720 / 860 |
 
-第二轮有一次「打开闹钟」被拦下，视频里的高亮和系统选中项对不上。现在遇到分歧，会等下一帧，再读一次界面树。只有高亮符合预期、布局也没变才点击。第三轮没有出现这个分歧，单元测试覆盖了旧帧不能重复使用的分支。现有样本还不能说明问题已消失。
+Run 2 refused an Alarm tap when the visual highlight disagreed with the selected item. A [seven-step sequence](../benchmarks/legacy/zh/cross-app.jsonl) across Clock and the App Store took 5,134 ms. Each timestamp is cumulative. The checks cover the foreground bundle or tab, excluding content load.
 
-[跨应用测试](cross-app.jsonl)用了 5.134 秒。输入一条文字指令「打开时钟，再打开秒表，再打开应用商店，再游戏，再今天，再打开时钟，再世界时钟」，七步逐一确认。各步的时间戳从整条指令开始累算。打开应用检查前台应用标识，切页检查选中项。这里没有测页面内容加载完成的时间。
+## Endpoint detection and cancellation
 
-## 从说完到看到回执要多久
+The [browser harness](../scripts/browser-bench.cjs) used a Chrome virtual microphone and an active preview. Measure browser_ms from the final voiced block to the verified reply. This includes endpoint detection and excludes hardware capture and the final repaint. The engine's total_ms starts at a different point once preparation overlaps speech.
 
-[浏览器测试](../scripts/browser-bench.cjs)把合成音频送入 Chrome 的虚拟麦克风。手机实时预览保持开启。计时从浏览器收到最后一块有声音的采样开始，到浏览器收到手机选中状态的核验结果为止。它包含句尾检测，不含人说话的时间、物理麦克风延迟和浏览器最后一次绘制。
-
-| 版本 | 正确切换 | 一秒内确认 | P50 / P95（毫秒） |
+| Pipeline | Correct | Under 1 s | P50 / P95 (ms) |
 | --- | ---: | ---: | ---: |
-| [等句尾再识别](browser-before.jsonl) | 12/12 | 6/12 | 959 / 1724 |
-| [停顿期间开始识别和读屏](browser-final.jsonl) | 12/12 | 9/12 | 952 / 1195 |
+| [Wait for endpoint](../benchmarks/legacy/zh/browser-before.jsonl) | 12/12 | 6/12 | 959 / 1724 |
+| [Prepare during silence](../benchmarks/legacy/zh/browser-final.jsonl) | 12/12 | 9/12 | 952 / 1195 |
 
-两个版本的中位数只差 7 毫秒。每版只跑了一组，机器负载也会变，不能把全部差异归因于提前读屏。浏览器端优先看 browser_ms。新版的 total_ms 从提前处理音频时开始，和上面的完整文件输入不在同一个时间点。
+The median changed by just 7 ms. Each configuration ran once under variable load. The early gate prepared after two silent 32 ms blocks and confirmed after five. Longer pauses could split a sentence. Resuming, withholding confirmation or stopping [prevented dispatch](../benchmarks/legacy/zh/cancel.jsonl), including after a late confirmation. In a [100 ms pause test](../benchmarks/legacy/zh/pause.json), the second clause invalidated the complete command. World Clock remained selected. Stop cancels pending steps. An issued tap may still land.
 
-[取消测试](cancel.jsonl)把「打开秒表」送到准备接口，依次模拟继续说话、丢失确认和主动停止。三次都留在世界时钟。超时后再补确认也没生效。
+## Design references
 
-另一次[浏览器回放](pause.json)在「打开秒表」和「今天天气怎么样」中间插入 100 毫秒静音。浏览器撤销了前半句，执行器拒绝了合并后的整句话。读回手机状态时，世界时钟仍然选中。
+[Open Skydive](https://github.com/Rikinshah787/open-skydive/blob/786b784db7d20a803b5328fbe234c89ab324a5ec/src/agent/live.rs#L803-L824) informed the overlapping streams. [iPhone Use](https://github.com/zhongerxin/iPhone-use) and [WebDriverAgent](https://github.com/appium/WebDriverAgent) provided a reusable session and selected-state checks. [Open iPhone Use](https://github.com/semsturgut/open-iphone-use) and [Bluetooth input](https://github.com/xhoantran/iphone-use) offered alternative control paths. The connected test device already exposed structural feedback over USB. The resident [whisper.cpp](https://github.com/ggml-org/whisper.cpp) recognizer still needed accent and noise tests.
 
-## 控制权交给谁
-
-- [语音入口](../static/app.js)由用户手动开启。浏览器每 32 毫秒处理一块音频。连续两块安静时开始准备，五块安静时确认。中途继续说话就作废旧请求。停顿超过约 160 毫秒仍可能被当成句尾，所以目前适合短指令。
-- [执行器](../src/engine.rs)先解析整句。说「打开秒表，再关掉所有闹钟」，后半句超出能力，前半句也不执行。说「停止」或按 Esc 可以取消后续动作。已下发的点击可能完成。测试里的三步操作只完成了第一步。
-- [界面解析](../src/intent.rs)先检查当前应用和屏幕方向，再按标签名找底栏按钮。点击坐标取自这次读到的按钮边界。时钟还核对橙色高亮，App Store 只用结构判断。取不到两帧连续高亮时，记录里的 visible_ms 留空。点击后必须再查系统选中项。超时不自动补点。
-- [手机连接](../src/phone.rs)沿用本机 iPhone Use 的会话、暂停信号和操作锁。[视频流](../src/frames.rs)只保留最新一帧。语音和画面都在本机处理。浏览器切到后台时请求停止。服务只绑定回环地址，同一台 Mac 上的其他进程仍可调用，别把端口转到公网。
-
-## 为什么选这条路
-
-| 参考实现 | 在这台设备上的取舍 |
-| --- | --- |
-| [Open Skydive](https://github.com/Rikinshah787/open-skydive/blob/786b784db7d20a803b5328fbe234c89ab324a5ec/src/agent/live.rs#L803-L824) | 动作进行中保留听取打断的能力。常用导航直接匹配本地词表，省下一次模型请求。 |
-| [iPhone Use](https://github.com/zhongerxin/iPhone-use) 和 [WebDriverAgent](https://github.com/appium/WebDriverAgent) | 复用已配对的 USB 真机，能读到选中状态。代价是需要签名、开发者环境和可用会话。 |
-| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | 常驻本机，适合反复说短句。中文识别还需要真人口音和环境噪音测试。 |
-| [Open iPhone Use](https://github.com/semsturgut/open-iphone-use) 和 [蓝牙输入方案](https://github.com/xhoantran/iphone-use) | 视频传输和输入延迟值得另测。直接换掉当前链路，还得补上选中状态核验。 |
-
-下一步最有价值的场景是「把刚才那段存到 Tormie」。需要先把“那段”绑定到用户正在看的内容、来源和时间，再把可预览的草稿交给用户。写入后读回卡片标识。当前版本还没有这项能力。复杂意图可以交给模型生成候选步骤，实际点击仍应由执行器对着当前页面核验。
+A proposed note capture flow binds a reference to the visible source and timestamp, presents a draft, then verifies the saved identifier. The prototype did not implement that flow.

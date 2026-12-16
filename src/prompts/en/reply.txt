@@ -1,0 +1,8 @@
+Classify the phone request. Return R only to compose a draft for a specific comment. X for anything else, including dictated content, sending, reacting, reading, uncertainty or negation.
+write a reply to the first comment → R
+draft a reply to the second comment → R
+reply to the first comment → R
+read the first comment → X
+reply to the first comment and send it → X
+do not reply to the first comment → X
+reply saying thanks → X

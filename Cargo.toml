@@ -15,3 +15,4 @@ axum = "0.8"
 reqwest = {version="0.12",default-features=false,features=["json","multipart"]}
 jpeg-decoder = { version = "0.3", default-features=false }
 roxmltree = "0.20"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }

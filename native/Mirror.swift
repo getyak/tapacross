@@ -40,9 +40,9 @@ final class Mirror: NSObject, NSWindowDelegate {
   }
   private let picture = NSImageView()
   private let title = NSTextField(labelWithString: "iPhone")
-  private let status = NSTextField(labelWithString: "正在连接")
+  private let status = NSTextField(labelWithString: "Connecting to")
   private let mac = NSTextField(labelWithString: "")
-  private let placeholder = NSTextField(labelWithString: "正在获取画面…")
+  private let placeholder = NSTextField(labelWithString: "Getting video…")
   private let dot = NSView()
   private var token = 0
   private var seq = "0"
@@ -89,11 +89,11 @@ final class Mirror: NSObject, NSWindowDelegate {
     picture.layer?.cornerRadius = 18
     picture.layer?.masksToBounds = true
     let close = NSButton(
-      image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭手机画面")!, target: self,
+      image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close mirror")!, target: self,
       action: #selector(hide))
     close.isBordered = false
     close.frame = NSRect(x: w - 17, y: h + 46, width: 22, height: 22)
-    close.toolTip = "关闭手机画面"
+    close.toolTip = "Close mirror"
     title.frame = NSRect(x: 18, y: h + 50, width: w - 123, height: 17)
     title.font = .systemFont(ofSize: 13, weight: .semibold)
     title.lineBreakMode = .byTruncatingTail
@@ -119,7 +119,7 @@ final class Mirror: NSObject, NSWindowDelegate {
     task = nil
     timer?.invalidate()
     timer = nil
-    reset("预览已关闭")
+    reset("Preview closed")
     window.orderOut(nil)
   }
   private func reset(_ text: String) {
@@ -130,13 +130,13 @@ final class Mirror: NSObject, NSWindowDelegate {
     seq = "0"
     placeholder.stringValue = text
     placeholder.isHidden = false
-    status.stringValue = "已暂停"
+    status.stringValue = "Paused"
     title.stringValue = "iPhone"
     dot.layer?.backgroundColor = NSColor.systemGray.cgColor
   }
   func show() {
     guard !isVisible else { return }
-    reset("正在连接 iPhone…")
+    reset("Connecting to iPhone…")
     token += 1
     last = Date()
     nextCheck = .distantPast
@@ -148,9 +148,9 @@ final class Mirror: NSObject, NSWindowDelegate {
     }
   }
   private func refresh() {
-    if Date().timeIntervalSince(last) > 1.1 && picture.image != nil { reset("等待新画面…") }
+    if Date().timeIntervalSince(last) > 1.1 && picture.image != nil { reset("Waiting for video…") }
     mac.stringValue =
-      "Mac    ·    " + (NSWorkspace.shared.frontmostApplication?.localizedName ?? "—")
+      "Mac    ·   " + (NSWorkspace.shared.frontmostApplication?.localizedName ?? "—")
     if Date() >= nextCheck && picture.image != nil {
       nextCheck = Date(timeIntervalSinceNow: 2)
       let stamp = token
@@ -160,7 +160,7 @@ final class Mirror: NSObject, NSWindowDelegate {
           if let old = self.bundle, old != id { self.paint([]) }
           self.bundle = id
         }
-        if let name = obj["phone"] as? String { self.title.stringValue = "iPhone  ·  " + name }
+        if let name = obj["phone"] as? String { self.title.stringValue = "iPhone  · " + name }
       }
     }
   }
@@ -190,9 +190,9 @@ final class Mirror: NSObject, NSWindowDelegate {
           self.last = Date()
           self.placeholder.isHidden = true
           self.dot.layer?.backgroundColor = NSColor.systemGreen.cgColor
-          self.status.stringValue = "USB 实时"
+          self.status.stringValue = "USB Realtime"
         } else if http?.statusCode != 204 {
-          self.reset(http?.statusCode == 423 ? "预览暂停，请检查 iPhone" : "等待 USB 连接…")
+          self.reset(http?.statusCode == 423 ? "Preview paused. Check iPhone" : "Waiting for USB connection…")
           delay = 0.32
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.fetch(stamp)

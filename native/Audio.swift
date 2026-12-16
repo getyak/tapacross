@@ -10,6 +10,38 @@ final class Speech {
   var quiet = 0
   var speaking = false
   var ticket: String?
+  // Only a confirmed local control on a tracked screen can shorten the tail.
+  // Every callback is bound to one pause; a correction revokes it immediately.
+  var trackingControls = false {
+    didSet { if !trackingControls { revokeControl() } }
+  }
+  func revokeControl() { earlyTicket = nil }
+  private var draftTicket: String?
+  func draftReady(_ id: String) {
+    guard started, speaking, !resumed, ticket == id, quiet > 0 else { return }
+    draftTicket = id
+    if quiet >= holdFrames { closeTurn() }
+  }
+  private var earlyTicket: String?
+  private var resumed = false
+  func controlReady(_ id: String) {
+    guard started, speaking, trackingControls, !resumed, ticket == id, quiet > 0 else { return }
+    earlyTicket = id
+    if quiet >= holdFrames { closeTurn() }
+  }
+  private func closeTurn() {
+    if let key = ticket { end?(key, true, lastSound) }
+    ticket = nil
+    earlyTicket = nil
+    draftTicket = nil
+    resumed = false
+    samples.removeAll()
+    quiet = 0
+    speaking = false
+    streaming = false
+    onset = 0
+    voiced = 0
+  }
   var lastSound = 0.0
   var started = false
   var manual = false
@@ -21,6 +53,7 @@ final class Speech {
   }
   var onVoice: (() -> Void)?
   var onSpeechStart: (() -> Void)?
+  var onLeadingAudio: ((Data) -> Void)?
   var onPCM: (([Int16]) -> Void)?
   private var streaming = false
   var onSection: ((Data) -> Void)?
@@ -70,6 +103,10 @@ final class Speech {
       audio.stop()
       audio.inputNode.removeTap(onBus: 0)
     }
+    earlyTicket = nil
+    draftTicket = nil
+    resumed = false
+    trackingControls = false
     streaming = false
     started = false
     manual = false
@@ -82,6 +119,11 @@ final class Speech {
     samples.removeAll()
     quiet = 0
     speaking = false
+  }
+  private var holdFrames: Int {
+    if let key = earlyTicket, key == ticket, !resumed { return 4 }
+    if let id = draftTicket, id == ticket, !resumed { return 8 }
+    return samples.count / 512 - quiet >= 48 ? 16 : 10
   }
   func feed(_ block: [Int16]) {
     guard started else { return }
@@ -113,23 +155,29 @@ final class Speech {
       lastSound = ProcessInfo.processInfo.systemUptime
       quiet = 0
       if let key = ticket {
+        resumed = true
+        earlyTicket = nil
+        draftTicket = nil
         end?(key, false, 0)
         ticket = nil
       }
     }
-    // Include the onset ring once. Do not stream idle room audio or duplicate
-    // the quiet tail after a provisional commit. Resumption starts a new part.
+    // One local prefix per tracked utterance. It has no action ticket.
+    if trackingControls && voiced == 10 && quiet == 0 && !resumed {
+      onLeadingAudio?(Self.wav(samples))
+    }
+    // Include the onset ring once. Retain within-turn pauses until the
+    // local end gate confirms one cloud commit for the complete utterance.
     if !streaming, voiced >= 4 {
       streaming = true
       onSpeechStart?()
       onPCM?(samples)
-    } else if streaming && ticket == nil {
+    } else if streaming && (ticket == nil || quiet < holdFrames) {
       onPCM?(block)
     }
     // Longer phrases often have pauses between devices. Speculate on
     // the last syllable, but keep the entire buffer until confirmation.
-    let long = samples.count / 512 - quiet >= 48
-    let hold = long ? 16 : 10
+    let hold = holdFrames
     // An ASR window is not an end of turn. Split at the quietest
     // 32 ms frame in the last two seconds and submit all parts together.
     if samples.count >= 465 * 512 && quiet == 0 {
@@ -143,21 +191,13 @@ final class Speech {
       onSection?(Self.wav(Array(samples.prefix(cut))))
       samples.removeFirst(cut)
     }
-    if quiet == 3 && voiced >= 4 {
+    let speculative = trackingControls && !resumed && voiced >= 10
+    if ticket == nil && quiet >= (speculative ? 1 : 3) && voiced >= 4 {
       let key = UUID().uuidString
       ticket = key
       onChunk?(Self.wav(samples), key)
     }
-    if quiet >= hold {
-      if let key = ticket { end?(key, quiet >= hold, lastSound) }
-      ticket = nil
-      samples.removeAll()
-      quiet = 0
-      speaking = false
-      streaming = false
-      onset = 0
-      voiced = 0
-    }
+    if quiet >= hold { closeTurn() }
   }
   static func wav(_ pcm: [Int16]) -> Data {
     let size = UInt32(pcm.count * 2)

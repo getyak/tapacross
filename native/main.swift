@@ -52,43 +52,73 @@ typealias Reply = [String: Any]
   let runtime = Runtime()
   private var live: LiveTranscription?
   private var utterance: String?
+  private var trackingTask: Task<Void, Never>?
+  private func refreshTrackedControl(_ mark: Int) {
+    post("panel/watch") { [weak self] reply in
+      guard let self, self.listening, self.generation == mark else { return }
+      self.speech.trackingControls =
+        (self.speechMode != .realtime || self.live == nil) && reply["tracking"] as? Bool == true
+    }
+  }
+  private func trackControls() {
+    trackingTask?.cancel()
+    let mark = generation
+    trackingTask = Task { [weak self] in
+      while let self, self.listening, self.generation == mark, !Task.isCancelled {
+        self.refreshTrackedControl(mark)
+        do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+      }
+    }
+  }
   private var previewTask: Task<Void, Never>?
   private var previewRevision = 0
-  private var localOnly: Bool {
-    get { UserDefaults.standard.bool(forKey: "LocalTranscriptionOnly") }
-    set { UserDefaults.standard.set(newValue, forKey: "LocalTranscriptionOnly") }
+  private var speechMode = SpeechMode.read()
+  private let recognitionMenu = NSMenu(title: "Speech recognition")
+  private func selectRecognition(_ mode: SpeechMode) {
+    speechMode = mode
+    mode.save()
+    for item in recognitionMenu.items {
+      item.state = item.representedObject as? String == mode.rawValue ? .on : .off
+    }
   }
-  private let offlineItem = NSMenuItem(
-    title: "只用本机语音识别", action: #selector(toggleOffline), keyEquivalent: "")
-  @objc private func toggleOffline() {
+  @objc private func changeRecognition(_ item: NSMenuItem) {
+    guard let raw = item.representedObject as? String, let mode = SpeechMode(rawValue: raw),
+      mode != speechMode
+    else { return }
+    let resume = listening && !speech.manual
     if listening { stop() }
-    localOnly.toggle()
-    offlineItem.state = localOnly ? .on : .off
+    selectRecognition(mode)
+    if resume { startListening(manual: false) } else { brief(mode.label) }
   }
   @objc private func configureLive() {
     if listening { stop() }
     let dialog = NSAlert()
-    dialog.messageText = "OpenAI 实时听写"
-    dialog.informativeText = "连续听写时，语音片段将发送至 OpenAI，按 API 用量计费。手动录音仍在本机识别。密钥只保存在本机登录钥匙串。"
+    dialog.messageText = "OpenAI Realtime transcription"
+    dialog.informativeText =
+      "OpenAI Realtime falls back to local transcription on connection failure. Parallel mode runs both and may request a full second transcription on disagreement. Cloud audio is billed by usage. Local mode and manual recordings stay on this Mac."
     let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 315, height: 24))
-    field.placeholderString = "输入新的 OpenAI API Key"
+    field.placeholderString = "Enter a new OpenAI API Key"
     dialog.accessoryView = field
     dialog.window.initialFirstResponder = field
-    dialog.addButton(withTitle: "保存并使用")
-    dialog.addButton(withTitle: "取消")
-    dialog.addButton(withTitle: "移除密钥")
+    dialog.addButton(withTitle: "Save and use")
+    dialog.addButton(withTitle: "Cancel")
+    dialog.addButton(withTitle: "Remove key")
     let choice = dialog.runModal()
     defer { field.stringValue = "" }
     if choice == .alertFirstButtonReturn {
       guard TranscriptionKey.save(Data(field.stringValue.utf8), replace: true) else {
-        brief("未保存，请检查密钥或钥匙串权限")
+        brief("Check the key and Keychain access")
         return
       }
-      localOnly = false
-      offlineItem.state = .off
-      brief("已配置实时听写")
+      selectRecognition(.realtime)
+      brief("Realtime configured")
     } else if choice == .alertThirdButtonReturn {
-      brief(TranscriptionKey.remove() ? "已移除本机密钥" : "未能移除密钥")
+      if TranscriptionKey.remove() {
+        selectRecognition(.local)
+        brief("Key removed. Using local transcription.")
+      } else {
+        brief("Could not remove the key")
+      }
     }
   }
 
@@ -101,11 +131,25 @@ typealias Reply = [String: Any]
   }
 
   private func startLive() {
-    guard !localOnly, let key = TranscriptionKey.read() else { return }
+    guard speechMode != .local else { return }
+    let stamp = generation
+    Task { [weak self] in
+      let key = await Task.detached(priority: .userInitiated) { TranscriptionKey.read() }.value
+      guard let self, self.generation == stamp, self.listening, self.speechMode != .local else {
+        return
+      }
+      guard let key else {
+        self.post("warm")
+        self.indicate("Missing OpenAI key · Using local transcription")
+        return
+      }
+      self.connectLive(key)
+    }
+  }
+  private func connectLive(_ key: String) {
+    if !speech.speaking { indicate("Connecting to Realtime · Local ready") }
     let terms =
-      (UserDefaults.standard.stringArray(forKey: "TranscriptionKeywords") ?? [
-        "TikTok", "Tormie", "YouTube", "Skydive", "GitHub", "Claude", "iPhone", "TapAcross",
-      ])
+      (UserDefaults.standard.stringArray(forKey: "TranscriptionKeywords") ?? [])
       .filter {
         !$0.isEmpty && $0.rangeOfCharacter(from: CharacterSet(charactersIn: "<>\n\r")) == nil
       }
@@ -117,7 +161,8 @@ typealias Reply = [String: Any]
     }
     client.display = { [weak self] turn, text in
       guard let self, self.utterance == turn, self.listening else { return }
-      self.indicate("听写 · " + String(text.suffix(30)))
+      self.indicate("Transcript · " + String(text.suffix(30)))
+      self.speech.revokeControl()
       self.previewRevision += 1
       let stamp = self.previewRevision
       self.previewTask?.cancel()
@@ -129,9 +174,9 @@ typealias Reply = [String: Any]
         self.post("live/preview/" + turn, data) { [weak self] result in
           guard let self, self.utterance == turn, self.previewRevision == stamp else { return }
           if let answer = result["read"] as? String {
-            self.indicate("预览 · " + answer)
+            self.indicate("Preview · " + answer)
           } else if result["prepared"] as? Bool == true {
-            self.indicate("已准备 · " + String(text.suffix(30)))
+            self.indicate("Ready · " + String(text.suffix(30)))
           }
         }
       }
@@ -156,7 +201,7 @@ typealias Reply = [String: Any]
       guard let self, res["accepted"] as? Bool != true, self.active.remove(id) != nil else {
         return
       }
-      self.finish(["error": "语音确认超时，请核对结果"])
+      self.finish(["error": "Confirmation timed out. Check the result."])
     }
   }
   var testing = false
@@ -211,9 +256,9 @@ typealias Reply = [String: Any]
   @objc func lastReply() {
     guard !responseText.isEmpty else { return }
     let dialog = NSAlert()
-    dialog.messageText = "搭手 · 最近回复"
+    dialog.messageText = "TapAcross · Last response"
     dialog.informativeText = responseText
-    dialog.addButton(withTitle: "关闭")
+    dialog.addButton(withTitle: "Close")
     dialog.runModal()
   }
   @objc func freshSession() {
@@ -232,7 +277,7 @@ typealias Reply = [String: Any]
     let now = ProcessInfo.processInfo.systemUptime
     if now - lastWarm > 2 {
       lastWarm = now
-      post("warm")
+      post("warm/context")
     }
   }
   func applicationWillTerminate(_ notification: Notification) {
@@ -247,6 +292,7 @@ typealias Reply = [String: Any]
   var generation = 0
   var revision = 0
   var anim: Timer?
+  private var voiceOnset = 0.0
   var active = Set<String>()
   var listening = false
   var working = false
@@ -264,7 +310,7 @@ typealias Reply = [String: Any]
     req.setValue(type, forHTTPHeaderField: "Content-Type")
     URLSession.shared.dataTask(with: req) { data, _, _ in
       let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? Reply }
-      DispatchQueue.main.async { reply?(obj ?? ["error": "连接中断，请检查执行结果"]) }
+      DispatchQueue.main.async { reply?(obj ?? ["error": "Connection lost. Check the result."]) }
     }.resume()
   }
   func button(_ b: NSButton, _ icon: String, _ hint: String, _ sel: Selector) {
@@ -276,6 +322,24 @@ typealias Reply = [String: Any]
     b.imagePosition = .imageOnly
     b.contentTintColor = .secondaryLabelColor
   }
+  // Finder and Spotlight send a reopen event to the running menu bar app.
+  // A status panel or sidebar may still be visible when the input is hidden.
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+    if let dialog = sender.modalWindow {
+      dialog.makeKeyAndOrderFront(nil)
+      return false
+    }
+    sender.unhide(nil)
+    if listening || working {
+      panel.orderFrontRegardless()
+    } else {
+      show()
+      panel.makeKeyAndOrderFront(nil)
+      panel.makeFirstResponder(field)
+    }
+    return false
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     panel.level = .floating
     panel.backgroundColor = .clear
@@ -297,7 +361,7 @@ typealias Reply = [String: Any]
     field.isBordered = false
     field.focusRingType = .none
     field.drawsBackground = false
-    field.placeholderString = "想让我做什么？"
+    field.placeholderString = "Ask anything…"
     field.font = .systemFont(ofSize: 14)
     field.target = self
     field.action = #selector(enter)
@@ -305,41 +369,48 @@ typealias Reply = [String: Any]
     field.usesSingleLineMode = true
     headline.font = .systemFont(ofSize: 12, weight: .medium)
     headline.lineBreakMode = .byTruncatingTail
-    button(deskButton, "sidebar.right", "阅读栏和白板", #selector(toggleDesk))
-    button(phoneButton, "iphone", "显示或隐藏 iPhone", #selector(toggleMirror))
-    button(mic, "mic", "点按连续听，按住 ⌥ 点击录整句", #selector(toggleMic))
-    button(close, "xmark.circle.fill", "收起搭手", #selector(toggle))
+    button(deskButton, "sidebar.right", "Reader and board", #selector(toggleDesk))
+    button(phoneButton, "iphone", "Show or hide iPhone", #selector(toggleMirror))
+    button(mic, "mic", "Click to listen continuously. Hold ⌥ and click to record one request.", #selector(toggleMic))
+    button(close, "xmark.circle.fill", "Hide TapAcross", #selector(toggle))
     close.wantsLayer = true
     close.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
     close.layer?.cornerRadius = 9
-    close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "收起")?
+    close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Hide")?
       .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-    button(halt, "stop.circle.fill", "停止", #selector(stop))
+    button(halt, "stop.circle.fill", "Stop", #selector(stop))
     halt.contentTintColor = .labelColor
-    button(submit, "arrow.up.circle.fill", "提交整句", #selector(sendRecording))
+    button(submit, "arrow.up.circle.fill", "Submit recording", #selector(sendRecording))
     submit.contentTintColor = .systemBlue
     submit.keyEquivalent = "\r"
     [field, headline, mic, halt, submit, phoneButton, deskButton].forEach { bar.addSubview($0) }
     [orb, bar, close].forEach { root.addSubview($0) }
     item.button?.image = NSImage(
-      systemSymbolName: "waveform.circle", accessibilityDescription: "搭手")
+      systemSymbolName: "waveform.circle", accessibilityDescription: "TapAcross")
     let menu = NSMenu()
     for (name, sel) in [
-      ("显示或收起搭手    ⌃⌥空格", #selector(toggle)), ("开始或结束语音", #selector(toggleMic)),
-      ("录完整句，手动提交", #selector(manualMic)), ("显示或隐藏 iPhone", #selector(toggleMirror)),
-      ("读取手机当前页", #selector(scanPhone)), ("阅读栏和白板", #selector(toggleDesk)),
-      ("查看最近回复", #selector(lastReply)),
-      ("新对话", #selector(freshSession)),
-      ("打开控制台", #selector(consolePage)), ("停止", #selector(stop)), ("退出悬浮窗", #selector(quit)),
+      ("Toggle TapAcross    ⌃⌥Space", #selector(toggle)), ("Toggle listening", #selector(toggleMic)),
+      ("Record and submit manually", #selector(manualMic)), ("Show or hide iPhone", #selector(toggleMirror)),
+      ("Read phone screen", #selector(scanPhone)), ("Reader and board", #selector(toggleDesk)),
+      ("Last response", #selector(lastReply)),
+      ("New conversation", #selector(freshSession)),
+      ("Open console", #selector(consolePage)), ("Stop", #selector(stop)), ("Quit TapAcross", #selector(quit)),
     ] {
       let action = menu.addItem(withTitle: name, action: sel, keyEquivalent: "")
       action.target = self
     }
-    offlineItem.target = self
-    offlineItem.state = localOnly ? .on : .off
-    menu.insertItem(offlineItem, at: 3)
+    for mode in SpeechMode.allCases {
+      let choice = recognitionMenu.addItem(
+        withTitle: mode.label, action: #selector(changeRecognition(_:)), keyEquivalent: "")
+      choice.target = self
+      choice.representedObject = mode.rawValue
+      choice.state = mode == speechMode ? .on : .off
+    }
+    let picker = NSMenuItem(title: "Speech recognition", action: nil, keyEquivalent: "")
+    picker.submenu = recognitionMenu
+    menu.insertItem(picker, at: 3)
     menu.insertItem(
-      withTitle: "配置 OpenAI 实时听写…", action: #selector(configureLive), keyEquivalent: "", at: 4
+      withTitle: "Configure OpenAI Realtime…", action: #selector(configureLive), keyEquivalent: "", at: 4
     ).target = self
     item.menu = menu
     var event = EventTypeSpec(
@@ -353,9 +424,19 @@ typealias Reply = [String: Any]
     let registered = RegisterEventHotKey(
       UInt32(kVK_Space), UInt32(controlKey | optionKey),
       EventHotKeyID(signature: 0x5348_4431, id: 1), GetApplicationEventTarget(), 0, &key)
-    if registered != noErr { menu.items[0].title = "显示或收起搭手" }
+    if registered != noErr { menu.items[0].title = "Toggle TapAcross" }
     speech.level = { [weak self] v in self?.orb.amount = v }
-    speech.onVoice = { [weak self] in self?.post("warm") }
+    speech.onVoice = { [weak self] in
+      guard let self else { return }
+      self.voiceOnset = ProcessInfo.processInfo.systemUptime - 0.064
+      self.post("warm/scene")
+      self.post(self.speechMode.warmPath)
+      self.refreshTrackedControl(self.generation)
+    }
+    speech.onLeadingAudio = { [weak self] prefix in
+      guard let self, self.speechMode != .realtime, self.partials.isEmpty else { return }
+      self.post("panel/prefix", prefix, "audio/wav")
+    }
     speech.onSpeechStart = { [weak self] in
       guard let self, let client = self.live else { return }
       let id = UUID().uuidString
@@ -369,43 +450,109 @@ typealias Reply = [String: Any]
       let mark = self.generation
       let packet =
         self.partials.isEmpty ? data : self.partials.reduce(into: Data()) { $0.append($1) } + data
-      self.live?.pause()
-      let path = self.utterance.map { "live/prepare/" + $0 + "/" + id } ?? ("prepare/" + id)
+      // A tentative local pause is not a cloud utterance boundary.
+      let chunkTime = ProcessInfo.processInfo.systemUptime
+      let onset = self.voiceOnset
+      let last = self.speech.lastSound
+      let path = self.speechMode.preparation(turn: self.utterance, ticket: id)
       self.post(path, packet, "audio/wav") { [weak self] reply in
         guard let self, mark == self.generation, self.active.remove(id) != nil else { return }
+        let times = ["speech_ms": Int(max(0, last - onset) * 1000),
+                     "chunk_ms": Int(max(0, chunkTime - last) * 1000),
+                     "response_ms": Int(max(0, ProcessInfo.processInfo.systemUptime - last) * 1000)]
+        if let data = try? JSONSerialization.data(withJSONObject: times) {
+          self.post("timings/" + id, data)
+        }
         // An empty noise burst must not replace a pending reply.
         if reply["error"] != nil && (!self.active.isEmpty || self.working) { return }
         self.finish(reply)
       }
+      if self.speechMode == .local && self.partials.isEmpty {
+        Task { [weak self] in
+          try? await Task.sleep(nanoseconds: 30_000_000)
+          guard let self, self.generation == mark, self.speech.ticket == id else { return }
+          self.post("draft/candidate/" + id) { [weak self] reply in
+            if self?.generation == mark && reply["ready"] as? Bool == true {
+              self?.speech.draftReady(id)
+            }
+          }
+        }
+      }
+      if self.speech.trackingControls && self.partials.isEmpty
+        && (self.speechMode != .realtime || self.utterance == nil)
+      {
+        Task { [weak self] in
+          try? await Task.sleep(nanoseconds: 30_000_000)
+          guard let self, self.generation == mark, self.speech.ticket == id else { return }
+          self.post("panel/candidate/" + id) { [weak self] reply in
+            guard let self, self.generation == mark, let text = reply["candidate"] as? String,
+              self.live?.compatibleControl(text) != false
+            else { return }
+            self.speech.controlReady(id)
+          }
+        }
+      }
     }
-    speech.end = { [weak self] key, confirm, _ in
+    speech.end = { [weak self] key, confirm, last in
       guard let self else { return }
       guard confirm else {
         self.post("end/" + key, Data("cancel".utf8), "text/plain")
         return
       }
+      let gate = Int(max(0, ProcessInfo.processInfo.systemUptime - last) * 1000)
+      if let data = try? JSONSerialization.data(withJSONObject: ["gate_ms": gate]) {
+        self.post("timings/" + key, data)
+      }
+      let recording =
+        self.speechMode == .parallel && self.utterance != nil && self.partials.isEmpty
+        ? Speech.wav(self.speech.samples) : nil
       self.partials.removeAll()
       self.active.insert(key)
       self.monitor()
       if let client = self.live, let turn = self.utterance {
         let mark = self.generation
-        client.finish(agreement: { [weak self, weak client] text in
-          guard let self, let body = try? JSONSerialization.data(withJSONObject: ["text": text])
-          else { return }
-          self.post("live/agree/" + turn + "/" + key, body) { [weak client] result in
-            if result["agreed"] as? Bool == true { client?.acceptAgreement(turn: turn, text: text) }
+        // The response can win only once, after the speech gate and
+        // while the full local ticket still belongs to this utterance.
+        if self.speechMode == .parallel {
+          self.post("live/open/" + turn + "/" + key) { [weak self, weak client] result in
+            guard let text = result["candidate"] as? String else { return }
+            client?.acceptLocalOpen(turn: turn, text: text, recording: recording) { [weak self] in
+              guard let self, self.generation == mark, self.active.remove(key) != nil else {
+                return
+              }
+              self.post("end/" + key, Data("cancel".utf8), "text/plain")
+              if self.utterance == turn {
+                self.utterance = nil
+                self.previewTask?.cancel()
+                self.finish(["error": "Transcripts differ. Please repeat."])
+              }
+            }
           }
-        }) { [weak self] text in
+        }
+        client.finish(
+          streamOnly: self.speechMode == .realtime,
+          agreement: { [weak self, weak client] text in
+            guard let self, let body = try? JSONSerialization.data(withJSONObject: ["text": text])
+            else { return }
+            self.post("live/agree/" + turn + "/" + key, body) { [weak client] result in
+              if result["agreed"] as? Bool == true {
+                client?.acceptAgreement(turn: turn, text: text)
+              }
+            }
+          }
+        ) { [weak self] text in
           guard let self, self.generation == mark, self.active.contains(key) else { return }
           if self.utterance == turn {
             self.utterance = nil
             self.previewTask?.cancel()
-            self.indicate(text.map { "听到 · " + String($0.suffix(30)) } ?? "本机识别中")
+            self.indicate(
+              text.map { "Heard · " + String($0.suffix(30)) }
+                ?? (self.speechMode == .realtime ? "Realtime unavailable · Using local speech" : "Transcribing locally"))
           }
           self.release(key, transcript: text, early: self.live?.delivered == true)
         }
       } else {
-        self.indicate("正在听你说")
+        self.indicate("Listening")
         self.release(key, transcript: nil)
       }
     }
@@ -415,7 +562,7 @@ typealias Reply = [String: Any]
       let folder = CommandLine.arguments[idx + 1]
       show()
       capture(folder + "/idle.png")
-      indicate("手机打开秒表")
+      indicate("Open Stopwatch on my iPhone")
       capture(folder + "/active.png")
       NSApp.terminate(nil)
       return
@@ -423,7 +570,7 @@ typealias Reply = [String: Any]
     if CommandLine.arguments.contains("--demo") {
       testing = true
       show()
-      field.stringValue = "电脑打开计算器，同时手机打开秒表"
+      field.stringValue = "Open Calculator on Mac and Stopwatch on my iPhone"
       enter()
       return
     }
@@ -433,17 +580,17 @@ typealias Reply = [String: Any]
     post("info") { [weak self] reply in
       guard let self, reply["service"] as? String != "sidehand" else { return }
       if reply["profiles"] != nil {
-        self.finish(["error": "请先关闭旧版服务"])
+        self.finish(["error": "Close the older service first"])
         return
       }
       do {
         try self.runtime.start()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
           self.post("info") { r in
-            if r["service"] as? String != "sidehand" { self.finish(["error": "服务未启动，请检查端口"]) }
+            if r["service"] as? String != "sidehand" { self.finish(["error": "Service unavailable. Check the port."]) }
           }
         }
-      } catch { self.finish(["error": "无法启动本地服务"]) }
+      } catch { self.finish(["error": "Cannot start the local service"]) }
     }
   }
   func capture(_ path: String) {
@@ -500,7 +647,7 @@ typealias Reply = [String: Any]
     let stamp = revision
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
       guard let self, self.revision == stamp, !self.working else { return }
-      if self.listening { self.indicate("正在听") } else { self.show() }
+      if self.listening { self.indicate("Listening") } else { self.show() }
     }
   }
   func indicate(_ text: String) {
@@ -552,8 +699,8 @@ typealias Reply = [String: Any]
         ]).width > 290
       if meta != nil || text.count > 85 || (launchFailed && clipped) {
         desk.receive([
-          "op": "read", "title": meta?["title"] as? String ?? "搭手回复",
-          "source": meta == nil ? "搭手" : "YouTube · " + (meta?["id"] as? String ?? ""),
+          "op": "read", "title": meta?["title"] as? String ?? "TapAcross response",
+          "source": meta == nil ? "TapAcross" : "YouTube · " + (meta?["id"] as? String ?? ""),
           "text": text,
         ])
       }
@@ -573,17 +720,17 @@ typealias Reply = [String: Any]
       return (row["device"] as? String ?? "") + " " + target
     }.joined(separator: " · ")
     let error = result["error"] as? String
-    let text = error ?? result["answer"] as? String ?? (summary.isEmpty ? "请检查执行结果" : summary)
+    let text = error ?? result["answer"] as? String ?? (summary.isEmpty ? "Check the result" : summary)
     responseText = text
     indicate(
       text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "\n", with: " "))
     if result["speech"] as? Bool == true, let heard = result["command"] as? String {
-      headline.toolTip = "听到「" + heard + "」  ·  " + headline.stringValue
+      headline.toolTip = "Heard " + heard + " · " + headline.stringValue
     }
     let stamp = revision
     DispatchQueue.main.asyncAfter(deadline: .now() + (error == nil ? 4.0 : 5.0)) { [weak self] in
       guard let self, self.revision == stamp else { return }
-      if self.listening { self.indicate("正在听") } else { self.show() }
+      if self.listening { self.indicate("Listening") } else { self.show() }
     }
   }
   @objc func enter() {
@@ -615,6 +762,8 @@ typealias Reply = [String: Any]
     generation += 1
     tracking += 1
     active.removeAll()
+    trackingTask?.cancel()
+    trackingTask = nil
     closeLive()
     partials.removeAll()
     listening = false
@@ -642,11 +791,11 @@ typealias Reply = [String: Any]
     listening = false
     releaseClock()
     guard let data else {
-      finish(["error": overflow ? "录音超过 16 秒，未执行" : "未听清，未执行"])
+      finish(["error": overflow ? "Recording exceeded  16  seconds. No action taken." : "No speech detected. No action taken."])
       return
     }
     working = true
-    indicate("正在处理整句")
+    indicate("Processing recording")
     monitor()
     let mark = generation
     post("voice", data, "audio/wav") { [weak self] reply in
@@ -672,19 +821,22 @@ typealias Reply = [String: Any]
       DispatchQueue.main.async {
         guard self.generation == stamp, !self.listening else { return }
         guard granted else {
-          self.finish(["error": "请允许搭手使用麦克风"])
+          self.finish(["error": "Allow microphone access for TapAcross"])
           return
         }
         do {
           try self.speech.start()
           self.speech.manual = manual
           self.voiceClock = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep], reason: "持续聆听语音")
-          self.post("warm")
+            options: [.userInitiatedAllowingIdleSystemSleep], reason: "Continuous listening")
+          self.post(manual ? "warm" : self.speechMode.warmPath)
           self.listening = true
-          if !manual { self.startLive() }
-          self.indicate(manual ? "说完点 ↑ 提交" : (self.live == nil ? "本机听写" : "实时听写连接中"))
-        } catch { self.finish(["error": "麦克风不可用"]) }
+          if !manual {
+            self.startLive()
+            self.trackControls()
+          }
+          self.indicate(manual ? "When done, press ↑ to submit" : self.speechMode.label)
+        } catch { self.finish(["error": "Microphone unavailable"]) }
       }
     }
   }

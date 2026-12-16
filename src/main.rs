@@ -1,12 +1,16 @@
 mod agent;
 mod apps;
 mod context;
+mod effect;
 mod engine;
 mod frames;
 mod intent;
 mod live;
 mod mac;
+use frames::panel;
 mod phone;
+mod scene;
+mod timing;
 mod transition;
 mod video;
 mod web;

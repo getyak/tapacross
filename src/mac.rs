@@ -26,7 +26,7 @@ impl Worker {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .context("请先运行 scripts/native.sh")?;
+            .context("Run first scripts/native.sh")?;
         let output = BufReader::new(process.stdout.take().context("no output")?);
         Ok(Self { process, output })
     }
@@ -46,7 +46,7 @@ impl Worker {
 pub struct Desktop(Mutex<Option<Worker>>);
 impl Desktop {
     pub async fn run(&self, cmd: &str) -> Result<Value> {
-        let mut guard = self.0.try_lock().context("Mac 正在执行其他操作")?;
+        let mut guard = self.0.lock().await;
         // Dropping an unfinished request destroys its pipe, so the next turn
         // can never consume a late response or replay the previous action.
         let mut worker = match guard.take() {
@@ -60,12 +60,12 @@ impl Desktop {
         };
         let reply = tokio::time::timeout(Duration::from_secs(seconds), worker.request(cmd))
             .await
-            .context("Mac 操作超时，请核对前台窗口")??;
+            .context("Mac Timed out. Check the active window.")??;
         *guard = Some(worker);
         ensure!(
             reply["verified"] == true,
             "{}",
-            reply["error"].as_str().unwrap_or("Mac 未确认")
+            reply["error"].as_str().unwrap_or("Mac Unconfirmed")
         );
         Ok(reply)
     }

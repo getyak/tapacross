@@ -38,6 +38,12 @@ pub fn installed(p: &Phone) -> Result<Vec<Profile>> {
             serde_json::from_slice::<std::collections::HashMap<String, Vec<String>>>(&bytes).ok()
         })
         .unwrap_or_default();
+    let localized: Value = std::env::var_os("HOME")
+        .and_then(|h| {
+            std::fs::read(std::path::Path::new(&h).join(".config/sidehand/localized.json")).ok()
+        })
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default();
     let mut all = vec![];
     for row in data["apps"].as_array().context("missing app list")? {
         if row["installed_verified"] != true {
@@ -55,7 +61,20 @@ pub fn installed(p: &Phone) -> Result<Vec<Profile>> {
             continue;
         }
         let mut names = vec![name.to_string()];
-        names.extend(crate::apps::aliases(bundle).iter().map(|s| s.to_string()));
+        if localized["device"] == data["device_key"]
+            && localized["entries"][bundle]["name"] == name
+            && let Some(words) = localized["entries"][bundle]["names"].as_array()
+        {
+            names.extend(
+                words
+                    .iter()
+                    .filter_map(|s| s.as_str())
+                    .filter(|s| {
+                        s.chars().count() > 1 && s.chars().all(|c| c.is_alphanumeric() || c == ' ')
+                    })
+                    .map(str::to_owned),
+            );
+        }
         if let Some(words) = row["aliases"].as_array() {
             names.extend(
                 words
@@ -119,9 +138,11 @@ pub fn speech_names(profiles: &[Profile], q: &str) -> Vec<String> {
         .collect()
 }
 pub fn root(raw: &Value) -> Result<(String, String)> {
-    let tree = roxmltree::Document::parse(raw.as_str().context("没有可读页面")?)?;
+    let tree = roxmltree::Document::parse(raw.as_str().context("No readable page")?)?;
     let app = tree.root_element();
-    let bundle = app.attribute("bundleId").context("无法确认当前应用")?;
+    let bundle = app
+        .attribute("bundleId")
+        .context("Cannot verify the active app")?;
     Ok((
         bundle.to_owned(),
         app.attribute("label")
@@ -138,19 +159,19 @@ pub fn tabs(raw: &Value) -> Result<Profile> {
         .descendants()
         .filter(|x| x.has_tag_name("XCUIElementTypeTabBar"))
         .collect();
-    ensure!(bars.len() == 1, "当前 App 没有唯一的系统底栏");
+    ensure!(bars.len() == 1, "Current  App No unique system tab bar");
     let mut tabs = vec![];
     for b in bars[0].descendants().filter(|b| {
         b.has_tag_name("XCUIElementTypeButton") && b.attribute("enabled") == Some("true")
     }) {
-        let label = b.attribute("label").context("底栏有未命名按钮")?.trim();
+        let label = b.attribute("label").context("Unnamed tab button")?.trim();
         ensure!(
             !label.is_empty() && !tabs.iter().any(|v: &Vec<String>| v[0] == label),
-            "底栏名称不唯一"
+            "Duplicate tab label"
         );
         tabs.push(vec![label.to_string()]);
     }
-    ensure!(tabs.len() >= 2, "可用标签不足");
+    ensure!(tabs.len() >= 2, "Not enough available tabs");
     Ok(Profile {
         bundle,
         names: vec![title],
@@ -168,14 +189,14 @@ pub fn viewport(raw: &Value) -> Result<Viewport> {
     let h: u32 = root.attribute("height").context("no viewport")?.parse()?;
     ensure!(
         (250..=1500).contains(&w) && h > w && h < 2200 && id != "com.apple.springboard",
-        "请在 App 竖屏页面中操作"
+        "Use App in portrait orientation"
     );
     let mut items = vec![];
     for n in root.descendants().filter(|n| n.is_element()) {
         let name = n.tag_name().name().trim_start_matches("XCUIElementType");
         ensure!(
             !matches!(name, "Alert" | "Sheet" | "SecureTextField" | "Keyboard"),
-            "当前有弹窗或输入框，未滑动"
+            "Dialog or text field active. Swipe cancelled."
         );
         if matches!(name, "StaticText" | "Cell" | "Link" | "Image") {
             let y = n
@@ -191,17 +212,17 @@ pub fn viewport(raw: &Value) -> Result<Viewport> {
     Ok((id, w, h, items))
 }
 
-fn screen(raw: &Value) -> Result<roxmltree::Document<'_>> {
-    let doc = roxmltree::Document::parse(raw.as_str().context("无法读取页面")?)?;
+pub(crate) fn screen(raw: &Value) -> Result<roxmltree::Document<'_>> {
+    let doc = roxmltree::Document::parse(raw.as_str().context("Cannot read screen")?)?;
     ensure!(
         !doc.descendants()
             .any(|n| n.has_tag_name("XCUIElementTypeSecureTextField")),
-        "安全输入界面，请在手机处理"
+        "Secure input. Continue on the phone."
     );
     Ok(doc)
 }
 
-fn visible_nodes<'a>(
+pub(crate) fn visible_nodes<'a>(
     doc: &'a roxmltree::Document<'a>,
 ) -> impl Iterator<Item = roxmltree::Node<'a, 'a>> {
     let app = doc.root_element();
@@ -311,11 +332,11 @@ pub fn point(raw: &Value, label: &str, key: Option<&str>) -> Result<(u32, u32)> 
         !doc.descendants()
             .any(|n| n.has_tag_name("XCUIElementTypeAlert")
                 || n.has_tag_name("XCUIElementTypeSheet")),
-        "有系统弹窗，请先处理"
+        "Dismiss the system dialog first"
     );
     let rows = targets(raw)?;
     let needle = label.trim().to_lowercase();
-    ensure!(!needle.is_empty(), "缺少控件名称");
+    ensure!(!needle.is_empty(), "Missing control name");
     let exact = rows.iter().any(|t| t.label.to_lowercase() == needle);
     let mut choices = rows.iter().filter(|t| {
         if !t.enabled || key.is_some_and(|k| t.key != k) {
@@ -328,14 +349,16 @@ pub fn point(raw: &Value, label: &str, key: Option<&str>) -> Result<(u32, u32)> 
             text.contains(&needle)
         }
     });
-    let t = choices.next().context("控件已变化或不可见，请重新读取")?;
+    let t = choices
+        .next()
+        .context("Control changed or hidden. Read again.")?;
     ensure!(
         choices.next().is_none(),
-        "存在多个同名控件，请用 read 返回的 key 区分"
+        "Duplicate controls. Use read to retrieve a key to distinguish them"
     );
     ensure!(
         t.role != "Other" || key.is_some(),
-        "自绘控件需要先读取并指定 key"
+        "Read the custom control and specify its key"
     );
     Ok((t.x, t.y))
 }
@@ -350,7 +373,7 @@ pub fn editable(raw: &Value) -> Result<()> {
                     | "XCUIElementTypeTextView"
                     | "XCUIElementTypeSearchField"
             )),
-        "请先聚焦普通输入框"
+        "Focus a regular text field first"
     );
     Ok(())
 }
@@ -379,7 +402,7 @@ pub fn key_point(raw: &Value, c: char) -> Result<(u32, u32, bool)> {
         })
         .is_some();
     let el =
-        find(if shift { "shift" } else { &label }).context("当前键盘没有这个按键，请检查草稿")?;
+        find(if shift { "shift" } else { &label }).context("Key unavailable. Check the draft.")?;
     let dim = |k: &str| el.attribute(k).unwrap().parse::<u32>().unwrap();
     Ok((
         dim("x") + dim("width") / 2,
@@ -409,8 +432,8 @@ mod tests {
             names: vec![name.into()],
             tabs: vec![],
         });
-        assert_eq!(speech_names(&apps, "手机上打开 jktok"), ["TikTok"]);
-        assert!(speech_names(&apps, "下一个视频").is_empty());
+        assert_eq!(speech_names(&apps, "Open on iPhone  jktok"), ["TikTok"]);
+        assert!(speech_names(&apps, "Next video").is_empty());
         assert_eq!(speech_names(&apps, "tiktak"), ["TikTok", "TikTalk"]);
     }
     #[test]
@@ -439,11 +462,11 @@ mod tests {
     }
     #[test]
     fn resolve_live_tabs() {
-        let xml=Value::String(r#"<App bundleId="local.qa" label="QA"><XCUIElementTypeTabBar><XCUIElementTypeButton enabled="true" label="阅读"/><XCUIElementTypeButton enabled="true" label="收藏"/></XCUIElementTypeTabBar></App>"#.into());
-        assert_eq!(tabs(&xml).unwrap().tabs[1][0], "收藏");
+        let xml=Value::String(r#"<App bundleId="local.qa" label="QA"><XCUIElementTypeTabBar><XCUIElementTypeButton enabled="true" label="Read"/><XCUIElementTypeButton enabled="true" label="Favorites"/></XCUIElementTypeTabBar></App>"#.into());
+        assert_eq!(tabs(&xml).unwrap().tabs[1][0], "Favorites");
         assert!(
             tabs(&Value::String(
-                xml.as_str().unwrap().replace("收藏", "阅读")
+                xml.as_str().unwrap().replace("Favorites", "Read")
             ))
             .is_err()
         );

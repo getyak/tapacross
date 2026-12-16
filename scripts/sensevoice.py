@@ -7,17 +7,28 @@ import sys
 import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import Lock, Thread
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
 
 ROOT = Path.home() / ".cache" / "sidehand"
-engine = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-    model=str(ROOT/"model.int8.onnx"), tokens=str(ROOT/"tokens.txt"),
-    num_threads=3, provider="cpu", language="zh", use_itn=False,
-)
+# The HTTP listener can stay ready without mapping the model in cloud mode.
+engine = None
+
+def recognizer():
+    global engine
+    with mutex:
+        if engine is None:
+            engine = load_model()
+        return engine
+
+def load_model():
+    return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+        model=str(ROOT/"model.int8.onnx"), tokens=str(ROOT/"tokens.txt"),
+        num_threads=3, provider="cpu", language=os.environ.get("SIDEHAND_ASR_LANGUAGE","auto"), use_itn=False,
+    )
 
 mutex = Lock()
 last_decode = float("-inf")
@@ -30,7 +41,7 @@ def _run_locked(stream):
     last_decode = time.monotonic()
 
 def decode(samples):
-    stream=engine.create_stream()
+    stream=recognizer().create_stream()
     stream.accept_waveform(16000,samples)
     with mutex:
         _run_locked(stream)
@@ -55,17 +66,42 @@ def memory_available():
 
 def warm_if_idle():
     """Touch the same model pages while the user is still speaking."""
+    global engine
     if not memory_available() or not mutex.acquire(blocking=False):
         return False
     try:
         if time.monotonic() - last_decode < WARM_IDLE_SECONDS:
             return False
+        if engine is None:
+            engine = load_model()
         stream = engine.create_stream()
         stream.accept_waveform(16000, np.zeros(3200, dtype=np.float32))
         _run_locked(stream)
         return True
     finally:
         mutex.release()
+
+def preload_if_selected():
+    # A selected local recognizer is needed even under memory pressure.
+    # Avoid synthetic decoding and share first load with any arriving request.
+    if os.getenv("SIDEHAND_PRELOAD_ASR") == "1":
+        worker = Thread(target=recognizer, name="sensevoice-load", daemon=True)
+        worker.start()
+        return worker
+    return None
+
+def align_onset(samples, peak):
+    """Align unvoiced capture frames without trimming low-level speech."""
+    frame = 512
+    limit = min(20 / 32768, peak * .003)
+    start = 0
+    while start + frame <= len(samples):
+        if np.max(np.abs(samples[start:start+frame])) > limit:
+            break
+        start += frame
+    # The streaming gate may include a different number of silent blocks
+    # depending on its adaptive noise estimate. Keep the model input stable.
+    return np.pad(samples[start:], (frame, 0))
 
 def transcribe(data):
     with wave.open(io.BytesIO(data), "rb") as wav:
@@ -91,13 +127,14 @@ def transcribe(data):
     low,high=np.percentile(rms[voiced],[10,90])
     if high < 1.16*low:
         return ""
+    samples = align_onset(samples, peak)
     samples *= min(32.,.9/peak)
     text=decode(np.pad(samples,(800,1600)))
     if text:
         return text
     # Only failed decodes pay for a second pass. Keep the full span including
     # internal pauses and add a wider quiet tail for endpoint-sensitive words.
-    start=max(0,(voiced[0]-6)*320)
+    start=max(0,(voiced[0]-6)*320 + len(samples) - count)
     end=min(len(samples),(voiced[-1]+8)*320)
     return decode(np.pad(samples[start:end],(1600,4800)))
 
@@ -146,6 +183,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200,{"text":text})
 
 if __name__=="__main__":
-    decode(np.zeros(16000,dtype=np.float32))
-    if "--test" not in sys.argv:
-        ThreadingHTTPServer(("127.0.0.1",int(os.getenv("SIDEHAND_SPEECH_PORT","18281"))),Handler).serve_forever()
+    if "--test" in sys.argv:
+        decode(np.zeros(16000,dtype=np.float32))
+    else:
+        with ThreadingHTTPServer(("127.0.0.1",int(os.getenv("SIDEHAND_SPEECH_PORT","18281"))), Handler) as server:
+            preload_if_selected()
+            server.serve_forever()

@@ -6,4 +6,4 @@ if test "${SIDEHAND_ASR:-auto}" != "whisper" && test -f "$root/asr/ready" && tes
 fi
 model="${HOME}/.cache/velotap/ggml-tiny.bin"
 test -s "$model" || { echo "Run scripts/model.sh first" >&2; exit 1; }
-exec whisper-server --host 127.0.0.1 --port 18281 -m "$model" -l zh -bo 1 -bs 1 -nf -t 4
+exec whisper-server --host 127.0.0.1 --port 18281 -m "$model" -l "${SIDEHAND_ASR_LANGUAGE:-auto}" -bo 1 -bs 1 -nf -t 4

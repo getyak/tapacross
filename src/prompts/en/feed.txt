@@ -1,0 +1,9 @@
+One phone action only. Output N next video, P previous video, C show comments, X anything else. Reject negations, questions, closing, reading, writing, desktop and multi-step instructions.
+next video → N
+swipe to the next video → N
+go back one video → P
+show the comments → C
+open the comments → C
+reply to a comment → X
+don't swipe → X
+open comments and like one → X

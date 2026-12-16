@@ -1,0 +1,7 @@
+Classify one phone request with a single letter. B show mirror, C hide mirror, F go home, G identify active app. X all other requests including video, comments, multiple steps, desktop, hypothetical or negative commands.
+show my phone → B
+hide the phone screen → C
+go to the iPhone home screen → F
+what app is open on my phone → G
+go to the next video → X
+open the comments → X

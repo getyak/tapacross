@@ -175,11 +175,11 @@ private struct Anchor {
             self.hide()
           } label: {
             Image(systemName: "xmark")
-          }.accessibilityLabel("收起旁注")
+          }.accessibilityLabel("Hide note")
         }
         Text(page.body).font(.system(size: 14, weight: .medium)).lineSpacing(3).lineLimit(3)
         Spacer(minLength: 0)
-        Button("展开并编辑 →") {
+        Button("Expand and edit →") {
           self.hide()
           self.open?(page)
         }.font(.caption.bold())

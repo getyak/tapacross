@@ -1,6 +1,31 @@
 import Foundation
 import Security
 
+enum SpeechMode: String, CaseIterable {
+  case realtime, local, parallel
+
+  static func read(_ prefs: UserDefaults = .standard) -> Self {
+    if let raw = prefs.string(forKey: "SpeechMode"), let mode = Self(rawValue: raw) { return mode }
+    return prefs.bool(forKey: "LocalTranscriptionOnly") ? .local : .realtime
+  }
+  func save(_ prefs: UserDefaults = .standard) {
+    prefs.set(rawValue, forKey: "SpeechMode")
+    prefs.set(self == .local, forKey: "LocalTranscriptionOnly")
+  }
+  var label: String {
+    switch self {
+    case .realtime: return "OpenAI Realtime · Single"
+    case .local: return "Local · SenseVoice"
+    case .parallel: return "Parallel · OpenAI + Local"
+    }
+  }
+  var warmPath: String { self == .realtime ? "warm/context" : "warm" }
+  func preparation(turn: String?, ticket: String) -> String {
+    guard let turn, self != .local else { return "prepare/" + ticket }
+    return (self == .realtime ? "live/single/" : "live/prepare/") + turn + "/" + ticket
+  }
+}
+
 enum TranscriptionKey {
   private static let query: [String: Any] = [
     kSecClass as String: kSecClassGenericPassword,
@@ -52,6 +77,7 @@ struct LiveTranscript {
     guard let last = parts.indices.last else { return }
     parts[last].committed = true
   }
+  var unacknowledged: Int { parts.filter { $0.committed }.count - bound }
   var draft: String { parts.map { $0.final ?? $0.draft }.joined() }
   var final: String? {
     guard !failed, !parts.isEmpty, bound == parts.count,
@@ -106,6 +132,36 @@ struct LiveTranscript {
   }
 }
 
+// Retire completed local turns without closing a healthy WebSocket. Commit
+// acknowledgements are ordered, final transcripts can arrive out of order.
+struct RetiredItems {
+  private var awaiting = 0
+  private var ids = Set<String>()
+  mutating func retire(_ transcript: LiveTranscript) {
+    for part in transcript.parts where part.committed && part.final == nil {
+      if let id = part.id { ids.insert(id) }
+    }
+    awaiting += transcript.unacknowledged
+  }
+  mutating func consumes(_ event: [String: Any]) -> Bool {
+    guard let id = event["item_id"] as? String, let type = event["type"] as? String else {
+      return false
+    }
+    if type == "input_audio_buffer.committed", awaiting > 0 {
+      awaiting -= 1
+      ids.insert(id)
+      return true
+    }
+    if ids.contains(id) {
+      if type.hasSuffix(".completed") || type.hasSuffix(".failed") { ids.remove(id) }
+      return true
+    }
+    // Until the previous commit is acknowledged, a new unbound delta
+    // cannot safely be attributed to this turn. The full final still follows.
+    return awaiting > 0 && type.hasSuffix(".delta")
+  }
+}
+
 @MainActor final class LiveTranscription {
   typealias Packet = [String: Any]
   static let model = "gpt-live-transcribe"
@@ -149,6 +205,9 @@ struct LiveTranscript {
   private let session = URLSession(configuration: .ephemeral)
   private var socket: URLSessionWebSocketTask?
   private(set) var delivered = false
+  private var stableOffer: Task<Void, Never>?
+  private var streamOnly = false
+  private var changedAt = ContinuousClock.now
   private var agreement: ((String) -> Void)?
   private var sending = false
   private var queue = [String]()
@@ -157,6 +216,14 @@ struct LiveTranscript {
   private var turn: String?
   private var pending: ((String?) -> Void)?
   private var timeout: Task<Void, Never>?
+  private var review: Task<Void, Never>?
+  private var reject: (() -> Void)?
+  private var localCandidate: String?
+  private var retired = RetiredItems()
+  private var configured = false
+  private var preroll = [Int16]()
+  private var reconnect: Task<Void, Never>?
+  private var retrySeconds: UInt64 = 1
   private var segment = false
   private var broken = false
   private var enabled = true
@@ -165,7 +232,7 @@ struct LiveTranscript {
     self.keywords = keywords
   }
   func connect() {
-    guard enabled, socket == nil else { return }
+    guard enabled, socket == nil, reconnect == nil else { return }
     var request = URLRequest(url: Self.endpoint)
     request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
     let ws = session.webSocketTask(with: request)
@@ -217,7 +284,14 @@ struct LiveTranscript {
   private func handle(_ event: Packet) {
     let type = event["type"] as? String
     if type == "session.updated" || type == "transcription_session.updated" {
-      status?("实时听写已连接")
+      configured = true
+      retrySeconds = 1
+      if !preroll.isEmpty && !broken {
+        let buffered = preroll
+        preroll.removeAll()
+        append(buffered)
+      }
+      status?("Realtime connected")
       ready?()
       return
     }
@@ -225,15 +299,21 @@ struct LiveTranscript {
       fail()
       return
     }
-    guard let turn else { return }
+    guard !retired.consumes(event), let turn else { return }
     let old = transcript.draft
     transcript.receive(event)
     if transcript.failed {
       fail()
       return
     }
+    if old != transcript.draft { changedAt = .now }
     if old != transcript.draft && !delivered { display?(turn, transcript.draft) }
+    if let localCandidate, Self.matchesOpen(transcript.draft, localCandidate) {
+      resolve(nil)
+      return
+    }
     if let text = transcript.final, pending != nil || delivered {
+      if let localCandidate, !Self.sameWords(localCandidate, text) { return }
       resolve(text)
     } else if old != transcript.draft {
       propose()
@@ -241,8 +321,8 @@ struct LiveTranscript {
   }
   func begin(_ id: String) {
     if turn != nil {
-      resetSocket()
-      resolve(nil)
+      pause()
+      fallback()
     }
     turn = id
     broken = false
@@ -251,6 +331,17 @@ struct LiveTranscript {
   }
   func append(_ pcm: [Int16]) {
     guard enabled, !broken, turn != nil, pending == nil else { return }
+    guard configured else {
+      // Do not count handshake time as network backpressure. Keep at most
+      // one local ASR window and drop unsent audio when its ticket ends.
+      if preroll.count + pcm.count <= 256_000 {
+        preroll += pcm
+      } else {
+        preroll.removeAll()
+        broken = true
+      }
+      return
+    }
     if !segment {
       transcript.begin()
       segment = true
@@ -274,27 +365,168 @@ struct LiveTranscript {
     guard pending != nil, transcript.parts.count == 1,
       !transcript.draft.isEmpty, !broken
     else { return }
-    agreement?(transcript.draft)
+    guard streamOnly else {
+      agreement?(transcript.draft)
+      return
+    }
+    // Count stability already observed during speech. A correction or final
+    // invalidates this proposal even if the network callback is still pending.
+    stableOffer?.cancel()
+    let text = transcript.draft
+    let id = turn
+    let deadline = changedAt + .milliseconds(65)
+    stableOffer = Task { [weak self] in
+      do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+      guard let self, self.turn == id, self.pending != nil, !self.broken,
+        self.transcript.parts.count == 1, self.transcript.draft == text
+      else { return }
+      self.agreement?(text)
+    }
+  }
+  // An open offer comes only from the full local recording and two model
+  // votes. A contrary cloud draft vetoes the shortcut. It never supplies
+  // the app name or authorizes a general-purpose agent action.
+  func compatibleControl(_ text: String) -> Bool {
+    Self.compatible(transcript.draft, with: text)
+  }
+  static func compatible(_ draft: String, with full: String) -> Bool {
+    func normalized(_ s: String) -> String {
+      s.lowercased().filter { !$0.isWhitespace }.trimmingCharacters(
+        in: CharacterSet(charactersIn: "。．."))
+    }
+    let partial = normalized(draft)
+    let complete = normalized(full)
+    return !complete.isEmpty && (partial.isEmpty || complete.hasPrefix(partial))
+  }
+  static func sameWords(_ a: String, _ b: String) -> Bool {
+    compatible(a, with: b) && compatible(b, with: a)
+  }
+
+  // Only the pronunciation of a single Han character outside the exact
+  // Latin target may differ. No edit distance or fuzzy app-name lookup.
+  static func matchesOpen(_ draft: String, _ local: String) -> Bool {
+    if sameWords(draft, local) { return true }
+    func split(_ s: String) -> (String, String) {
+      let text = s.lowercased().filter { !$0.isWhitespace }.trimmingCharacters(
+        in: CharacterSet(charactersIn: "。．."))
+      let suffix = String(
+        text.reversed().prefix { $0.isASCII && ($0.isLetter || $0.isNumber) }.reversed())
+      return (String(text.dropLast(suffix.count)), suffix)
+    }
+    let (a, x) = split(draft)
+    let (b, y) = split(local)
+    guard !x.isEmpty, x == y, a.count == b.count, a.count >= 2 else { return false }
+    let diff = zip(a, b).filter { $0 != $1 }
+    guard diff.count == 1, let (u, v) = diff.first,
+      u.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }),
+      v.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }),
+      let left = String(u).applyingTransform(.mandarinToLatin, reverse: false),
+      let right = String(v).applyingTransform(.mandarinToLatin, reverse: false), left != right
+    else { return false }
+    return left.folding(options: .diacriticInsensitive, locale: nil)
+      == right.folding(options: .diacriticInsensitive, locale: nil)
+  }
+
+  // A second, independent decoder only sees the confirmed clip when the
+  // local application plan conflicts with the live stream. No app hints.
+  func checkRecording(_ wav: Data) async -> String? {
+    let boundary = UUID().uuidString
+    var req = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/transcriptions")!)
+    req.httpMethod = "POST"
+    req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+    req.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
+    var body = Data()
+    func line(_ s: String) { body.append(contentsOf: (s + "\r\n").utf8) }
+    for (name, value) in [
+      ("model", "gpt-transcribe"),
+      (
+        "prompt",
+        "English or Mandarin voice commands with app names. Preserve negatives and corrections."
+      ),
+    ] {
+      line("--" + boundary)
+      line("Content-Disposition: form-data; name=\"" + name + "\"")
+      line("")
+      line(value)
+    }
+    line("--" + boundary)
+    line("Content-Disposition: form-data; name=\"file\"; filename=\"utterance.wav\"")
+    line("Content-Type: audio/wav")
+    line("")
+    body.append(wav)
+    line("")
+    line("--" + boundary + "--")
+    req.httpBody = body
+    guard let (data, resp) = try? await session.data(for: req),
+      (resp as? HTTPURLResponse)?.statusCode == 200,
+      let result = try? JSONSerialization.jsonObject(with: data) as? Packet,
+      let text = result["text"] as? String,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return nil }
+    return text
+  }
+  func acceptLocalOpen(
+    turn id: String, text: String, recording: Data?, onConflict: @escaping () -> Void
+  ) {
+    guard turn == id, !delivered, pending != nil, !broken, review == nil else { return }
+    if Self.compatible(transcript.draft, with: text) || Self.matchesOpen(transcript.draft, text) {
+      resolve(nil)
+      return
+    }
+    guard let recording else { return }
+    localCandidate = text
+    reject = onConflict
+    review = Task { [weak self] in
+      guard let self else { return }
+      let check = await self.checkRecording(recording)
+      guard !Task.isCancelled, self.turn == id, self.pending != nil else { return }
+      if let check, Self.sameWords(text, check) {
+        self.resolve(nil)
+      } else if let check, let final = self.transcript.final, Self.sameWords(check, final) {
+        self.resolve(final)
+      } else {
+        self.abandonConflict()
+      }
+    }
+  }
+  private func abandonConflict() {
+    let cancel = reject
+    pending = nil
+    resolve(nil)
+    cancel?()
+  }
+  private func fallback() {
+    if reject != nil { abandonConflict() } else { resolve(nil) }
   }
   func acceptAgreement(turn id: String, text: String) {
     guard turn == id, !delivered, !broken, let done = pending, !text.isEmpty,
       transcript.parts.count == 1, transcript.draft == text
     else { return }
     pending = nil
+    stableOffer?.cancel()
+    stableOffer = nil
     agreement = nil
+    review?.cancel()
+    review = nil
+    localCandidate = nil
+    reject = nil
     delivered = true
     done(text)
     // Keep draining the same socket until the final arrives. Never dispatch it.
   }
-  func finish(agreement: ((String) -> Void)? = nil, _ done: @escaping (String?) -> Void) {
+  func finish(
+    streamOnly: Bool = false, agreement: ((String) -> Void)? = nil,
+    _ done: @escaping (String?) -> Void
+  ) {
     guard turn != nil, pending == nil else {
       done(nil)
       return
     }
     pending = done
+    self.streamOnly = streamOnly
     self.agreement = agreement
     pause()
-    if broken {
+    if broken || !configured {
       resolve(nil)
       return
     }
@@ -305,16 +537,29 @@ struct LiveTranscript {
     propose()
     timeout = Task { [weak self] in
       do { try await Task.sleep(nanoseconds: 2_500_000_000) } catch { return }
-      self?.fail()
+      // A batch review has an independent deadline within the five-second
+      // server ticket. Do not discard an in-flight second opinion at 2.5s.
+      if self?.review != nil {
+        do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+      }
+      self?.fallback()
     }
   }
   private func resolve(_ text: String?) {
     let done = pending
+    review?.cancel()
+    review = nil
+    localCandidate = nil
+    reject = nil
     timeout?.cancel()
     timeout = nil
     pending = nil
+    stableOffer?.cancel()
+    stableOffer = nil
     agreement = nil
     delivered = false
+    if configured { retired.retire(transcript) }
+    preroll.removeAll()
     turn = nil
     segment = false
     transcript = LiveTranscript()
@@ -323,17 +568,30 @@ struct LiveTranscript {
   private func resetSocket() {
     socket?.cancel(with: .goingAway, reason: nil)
     socket = nil
+    configured = false
+    preroll.removeAll()
+    retired = RetiredItems()
     queue.removeAll()
     sending = false
   }
   private func fail() {
     resetSocket()
     broken = true
-    status?("实时听写不可用 · 本机识别")
-    if pending != nil || delivered { resolve(nil) }
+    status?("Realtime unavailable · Local")
+    if pending != nil || delivered { fallback() }
+    guard enabled else { return }
+    let wait = retrySeconds
+    retrySeconds = min(wait * 2, 30)
+    reconnect = Task { [weak self] in
+      do { try await Task.sleep(nanoseconds: wait * 1_000_000_000) } catch { return }
+      self?.reconnect = nil
+      self?.connect()
+    }
   }
   func stop() {
     enabled = false
+    reconnect?.cancel()
+    reconnect = nil
     resetSocket()
     pending = nil
     resolve(nil)

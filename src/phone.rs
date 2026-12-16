@@ -11,6 +11,11 @@ pub const RPC_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub enum Gesture {
     Press(u32, u32),
+    Tracked(
+        crate::panel::Tracker,
+        crate::panel::Sample,
+        tokio::sync::oneshot::Sender<std::time::Instant>,
+    ),
     Flick(u32, u32, u32, u32),
     Type(String),
 }
@@ -72,7 +77,7 @@ impl Phone {
     pub fn permit(&self) -> Result<()> {
         ensure!(
             !self.session.is_empty(),
-            "iPhone 未连接，运行 READY 后重新启动"
+            "iPhone disconnected. Run READY and restart"
         );
         let s = self.read("session.json")?;
         ensure!(
@@ -139,7 +144,7 @@ impl Phone {
         let apps = self.rpc("/wda/apps/list", None, true).await?;
         let ids: Vec<_> = apps
             .as_array()
-            .context("没有前台应用")?
+            .context("No active app")?
             .iter()
             .filter_map(|a| a["bundleId"].as_str())
             .filter(|s| !s.is_empty() && s.contains('.'))
@@ -149,7 +154,10 @@ impl Phone {
     }
     pub async fn active(&self) -> Result<(String, String)> {
         let ids = self.active_ids().await?;
-        ensure!(ids.len() == 1, "前台不唯一，等系统浮层关闭后再操作");
+        ensure!(
+            ids.len() == 1,
+            "Multiple foreground apps. Wait for overlays to close."
+        );
         Ok((ids[0].to_owned(), ids[0].to_owned()))
     }
     pub async fn home(&self) -> Result<()> {
@@ -204,7 +212,7 @@ impl Phone {
                 let path = "/appium/settings";
                 let old = phone.rpc(path, None, true).await?["snapshotMaxDepth"]
                     .as_u64()
-                    .context("无法读取 WDA 深度")?;
+                    .context("Cannot read WDA depth")?;
                 let depth =
                     |d| phone.rpc(path, Some(json!({"settings":{"snapshotMaxDepth":d}})), true);
                 let action = async {
@@ -212,12 +220,35 @@ impl Phone {
                         depth(1).await?;
                     }
                     let size = phone.rpc("/window/size", None, true).await?;
-                    let w = size["width"].as_u64().context("缺少屏幕宽度")? as u32;
-                    let h = size["height"].as_u64().context("缺少屏幕高度")? as u32;
-                    ensure!(phone.foreground().await? == app, "应用已切换，未操作");
-                    ensure!(!tx.is_closed(), "手势已取消");
+                    let w = size["width"].as_u64().context("Screen width unavailable")? as u32;
+                    let h = size["height"]
+                        .as_u64()
+                        .context("Screen height unavailable")? as u32;
+                    ensure!(
+                        phone.foreground().await? == app,
+                        "App changed. No action taken."
+                    );
+                    ensure!(!tx.is_closed(), "Gesture cancelled");
                     let point = |n: u32, s: u32| n * s / 1000;
                     match gesture {
+                        Gesture::Tracked(panel, original, stamp) => {
+                            let current = panel
+                                .recent()
+                                .filter(|s| s.matches(&original))
+                                .context("Comments button moved. Tap cancelled.")?;
+                            let p = current.point.context("Button position unknown")?;
+                            ensure!(
+                                (w as f64 / h as f64
+                                    - current.size.0 as f64 / current.size.1 as f64)
+                                    .abs()
+                                    < 0.02,
+                                "Phone orientation changed"
+                            );
+                            stamp
+                                .send(std::time::Instant::now())
+                                .map_err(|_| anyhow::anyhow!("Cancelled"))?;
+                            phone.touch(point(p.x, w), point(p.y, h), 12).await
+                        }
                         Gesture::Press(x, y) => phone.tap(point(x, w), point(y, h)).await,
                         Gesture::Flick(x, y, end, d) => {
                             phone
@@ -229,9 +260,9 @@ impl Phone {
                 }
                 .await;
                 if old != 1 {
-                    depth(old)
-                        .await
-                        .context("无法恢复 WDA 快照深度，先核对手机，勿重复操作")?;
+                    depth(old).await.context(
+                        "Could not restore WDA snapshot depth. Check the phone. Do not retry.",
+                    )?;
                 }
                 action
             }
@@ -242,14 +273,21 @@ impl Phone {
         rx.await?
     }
     pub async fn type_text(&self, text: &str) -> Result<()> {
-        self.rpc("/wda/keys", Some(json!({"value":[text]})), true)
-            .await?;
+        self.rpc(
+            "/wda/keys",
+            Some(json!({"value":[text],"frequency":120})),
+            true,
+        )
+        .await?;
         Ok(())
     }
     pub async fn tap(&self, x: u32, y: u32) -> Result<()> {
+        self.touch(x, y, 34).await
+    }
+    async fn touch(&self, x: u32, y: u32, duration: u32) -> Result<()> {
         self.rpc("/actions",Some(json!({"actions":[{"type":"pointer","id":"touch","parameters":{"pointerType":"touch"},"actions":[
               {"type":"pointerMove","duration":0,"origin":"viewport","x":x,"y":y},
-              {"type":"pointerDown","button":0},{"type":"pause","duration":34},{"type":"pointerUp","button":0}
+              {"type":"pointerDown","button":0},{"type":"pause","duration":duration},{"type":"pointerUp","button":0}
             ]}]})),true)
             .await?;
         Ok(())

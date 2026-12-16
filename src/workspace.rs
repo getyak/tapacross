@@ -42,7 +42,7 @@ impl Workspace {
         }
         s.pending.push_back(v);
         self.wake.notify_one();
-        json!({"queued":s.seq,"target":"已交给 Mac 展示","verified":false})
+        json!({"queued":s.seq,"target":"Sent to Mac for display","verified":false})
     }
     fn read(&self, ack: u64) -> Option<Value> {
         let mut s = self.state.lock().unwrap();
@@ -66,9 +66,12 @@ impl Workspace {
         }
     }
     pub fn display(&self, name: &str, args: &Value, epoch: u64) -> Result<Value> {
-        ensure!(!self.worker, "后台任务直接返回结果，主会话负责展示");
+        ensure!(
+            !self.worker,
+            "Return background results directly. The main session handles presentation."
+        );
         let mut v = args.clone();
-        ensure!(v.is_object(), "需要参数");
+        ensure!(v.is_object(), "Missing arguments");
         v["epoch"] = json!(epoch);
         match name {
             "say" => v["op"] = json!("status"),
@@ -91,41 +94,41 @@ impl Workspace {
                             | "mode"
                     )
                 ),
-                "未知展示方式"
+                "Unknown presentation mode"
             ),
         }
         if v["op"] == "mode" {
-            self.state.lock().unwrap().quiet = v["quiet"].as_bool().context("需要 quiet")?;
+            self.state.lock().unwrap().quiet = v["quiet"].as_bool().context("Expected quiet")?;
         }
         if v["op"] == "choice" {
             ensure!(
                 v["choices"]
                     .as_array()
                     .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string)),
-                "缺少选项"
+                "Missing choices"
             )
         }
         if v["op"] == "annotate" {
             ensure!(
                 v["anchor"].as_str().is_some_and(|a| !a.trim().is_empty()),
-                "需要定位的原文"
+                "Missing source text"
             )
         }
         if v["op"] == "draw" || v["op"] == "focus" || v.get("marks").is_some() {
-            let shapes = v["marks"].as_array().context("缺少 marks")?;
-            ensure!(!shapes.is_empty(), "没有图形");
+            let shapes = v["marks"].as_array().context("Missing marks")?;
+            ensure!(!shapes.is_empty(), "Missing drawing");
             for m in shapes {
                 match m["kind"].as_str().unwrap_or_default() {
                     "clear" => continue,
                     "erase" => {
-                        ensure!(m["id"].is_string(), "擦除需要 id");
+                        ensure!(m["id"].is_string(), "Erase requires id");
                         continue;
                     }
                     "box" | "highlight" | "circle" | "ellipse" | "line" | "arrow" | "stroke"
                     | "step" | "label" | "card" | "text" | "pen" | "marker" | "answer" => (),
-                    _ => bail!("未知图形"),
+                    _ => bail!("Unknown shape"),
                 }
-                let p = m["points"].as_array().context("需要坐标")?;
+                let p = m["points"].as_array().context("Coordinates required")?;
                 let label = matches!(
                     m["kind"].as_str(),
                     Some("card" | "step" | "text" | "label" | "answer")
@@ -135,10 +138,10 @@ impl Workspace {
                         && p.len() % 2 == 0
                         && p.iter()
                             .all(|n| n.as_f64().is_some_and(|x| (0.0..=1000.0).contains(&x))),
-                    "需要 0..1000 的成对坐标"
+                    "Expected 0..1000 paired coordinates"
                 );
                 if label {
-                    ensure!(m["text"].is_string(), "需要文字")
+                    ensure!(m["text"].is_string(), "Text required")
                 }
             }
         }
@@ -160,15 +163,15 @@ impl Workspace {
                     "running" => status["message"]
                         .as_str()
                         .filter(|a| !a.is_empty())
-                        .unwrap_or("正在执行"),
-                    "done" => "已完成",
-                    "stopped" => "已停止，继续前会核对现场",
-                    _ => "未完成",
+                        .unwrap_or("Running"),
+                    "done" => "Completed",
+                    "stopped" => "Stopped. State will be checked before resuming.",
+                    _ => "Incomplete",
                 };
                 json!({"id":id,"text":j.text,"status":label,"phase":j.phase,"answer":j.answer})
             })
             .collect();
-        json!({"op":"jobs","jobs":jobs,"target":"后台任务","verified":true})
+        json!({"op":"jobs","jobs":jobs,"target":"Background task","verified":true})
     }
     pub fn cancel(&self) {
         let mut s = self.state.lock().unwrap();
@@ -183,8 +186,8 @@ impl Workspace {
         self.emit(self.list());
     }
     pub fn task(self: &Arc<Self>, args: &Value) -> Result<Value> {
-        ensure!(!self.worker, "在当前后台会话中直接完成任务");
-        let op = args["op"].as_str().context("缺少 op")?;
+        ensure!(!self.worker, "Finish in the current background session");
+        let op = args["op"].as_str().context("Missing op")?;
         if op == "status" {
             let mut list = self.list();
             if let Some(id) = args["id"].as_str() {
@@ -193,7 +196,7 @@ impl Workspace {
                     .unwrap()
                     .iter()
                     .find(|row| row["id"] == id)
-                    .context("任务不存在")?;
+                    .context("Task not found")?;
                 list["jobs"] = json!([row]);
             }
             return Ok(list);
@@ -201,7 +204,7 @@ impl Workspace {
         let text = args["text"].as_str().unwrap_or_default().trim();
         let mut s = self.state.lock().unwrap();
         let id = if op == "delegate" {
-            ensure!(!text.is_empty(), "缺少任务目标");
+            ensure!(!text.is_empty(), "Missing task objective");
 
             s.next += 1;
             let id = format!("t{}", s.next);
@@ -217,9 +220,9 @@ impl Workspace {
             );
             id
         } else {
-            args["id"].as_str().context("需要任务编号")?.to_owned()
+            args["id"].as_str().context("Task ID required")?.to_owned()
         };
-        let j = s.jobs.get_mut(&id).context("任务不存在")?;
+        let j = s.jobs.get_mut(&id).context("Task not found")?;
         if op == "stop" {
             if j.phase == "running" {
                 j.phase = "stopped";
@@ -228,15 +231,18 @@ impl Workspace {
                 }
             }
         } else {
-            ensure!(matches!(op, "delegate" | "resume" | "add"), "未知任务操作");
+            ensure!(
+                matches!(op, "delegate" | "resume" | "add"),
+                "Unknown task operation"
+            );
             if op == "add" {
-                ensure!(!text.is_empty(), "需要补充说明");
+                ensure!(!text.is_empty(), "Additional instructions required");
                 j.text.push('\n');
                 j.text.push_str(text);
             } else {
                 ensure!(
                     j.phase != "running" && j.phase != "done",
-                    "任务正在执行或已完成"
+                    "Task is running or complete"
                 );
             }
             if let Some(w) = j.worker.take() {
@@ -259,7 +265,7 @@ impl Workspace {
             j.run += 1;
             let run = j.run;
             let query = format!(
-                "后台工作。直接执行并返回结果，不调用展示或任务工具。先核对现场和已完成动作，禁止重复结果未知的写入。任务：{}\n上次结果：{}",
+                "Work in the background and return the result without presentation or task tools. Check current state and prior effects first. Never repeat uncertain writes. Goal: {}\nPrevious result: {}",
                 j.text, j.answer
             );
 
@@ -282,7 +288,7 @@ impl Workspace {
         }
         drop(s);
         self.emit(self.list());
-        Ok(json!({"id":id,"target":format!("后台任务 {id} · {op}"),"verified":true}))
+        Ok(json!({"id":id,"target":format!("Background task {id} · {op}"),"verified":true}))
     }
     fn current(&self, id: &str, run: u64) -> bool {
         self.state
@@ -302,14 +308,17 @@ impl Workspace {
         match r {
             Ok(v) => {
                 j.phase = "done";
-                j.answer = v["answer"].as_str().unwrap_or("请核对现场").to_string();
+                j.answer = v["answer"]
+                    .as_str()
+                    .unwrap_or("Check current state")
+                    .to_string();
             }
             Err(e) => {
                 j.phase = "error";
                 j.answer = e.to_string();
             }
         }
-        let done = json!({"op":"result","source":format!("后台任务 · {id}"),"title":j.text,"text":j.answer});
+        let done = json!({"op":"result","source":format!("Background task · {id}"),"title":j.text,"text":j.answer});
         drop(s);
         self.emit(self.list());
         self.emit(done);

@@ -21,7 +21,7 @@ def api(path, data=None):
 
 def audio(root,text):
     wav=root/(text+'.wav')
-    subprocess.run(["say","-v","Tingting","-r","165","-o",str(root/"sample.aiff"),text],check=True)
+    subprocess.run(["say","-v","Samantha","-r","165","-o",str(root/"sample.aiff"),text],check=True)
     subprocess.run(["ffmpeg","-v","error","-y","-i",str(root/"sample.aiff"),"-ac","1","-ar","16000","-af","apad=pad_dur=0.08",str(wav)],check=True)
     return wav.read_bytes()
 
@@ -30,12 +30,12 @@ def main():
     if api("context").get("bundle") != "com.apple.mobiletimer":
         raise SystemExit("Open Clock on your test iPhone before starting.")
     with tempfile.TemporaryDirectory() as temp:
-        clip = audio(pathlib.Path(temp), "去我的手机看一下")
+        clip = audio(pathlib.Path(temp), "Show my iPhone")
         for mode, query, op in [
             ("voice", clip, "show"),
-            ("text", "底下能切到哪几个地方？", "tabs"),
-            ("text", "切到秒表，先不要开始计时。", "tab"),
-            ("text", "再回到世界时钟。", "tab"),
+            ("text", "What tabs are available?", "tabs"),
+            ("text", "Switch to Stopwatch without starting it.", "tab"),
+            ("text", "Return to World Clock.", "tab"),
         ]:
             r = api(mode, query)
             print(json.dumps(r, ensure_ascii=False), flush=True)
@@ -43,7 +43,7 @@ def main():
                        for event in r.get("events", [])):
                 raise SystemExit("Unexpected tool sequence. Inspect the phone before retrying.")
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            work = pool.submit(api, "text", "简单介绍一下三个工具各自的用途。")
+            work = pool.submit(api, "text", "Describe the purpose of three tools.")
             time.sleep(.55)
             stop = api("stop")
             result = work.result()

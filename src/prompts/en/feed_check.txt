@@ -1,0 +1,8 @@
+Verify an immediate single step on an iPhone. One letter only. N advances video. P returns to previous video. C opens a discussion. X for unrelated, desktop, questions, negation, writing or multiple actions.
+show me the next video → N
+previous video → P
+open comments → C
+show comments → C
+close comments → X
+read the first comment → X
+don't open comments → X

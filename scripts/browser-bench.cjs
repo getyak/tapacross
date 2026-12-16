@@ -5,14 +5,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const url = 'http://127.0.0.1:18280/';
-const phrases = ['打开秒表', '打开计时器', '打开闹钟', '世界时钟'];
-const expected = phrases.map(x => x.replace('打开', ''));
+const phrases = ['Open Stopwatch', 'Open Timers', 'Open Alarms', 'World Clock'];
+const expected = phrases.map(x => x.replace('Open ', ''));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(),'velotap-'));
 function track() {
   const parts = [];
   for (const phrase of phrases) {
     const file = path.join(temp, 'voice.aiff');
-    execFileSync('say', ['-v','Tingting','-r','165','-o',file,phrase]);
+    execFileSync('say', ['-v','Samantha','-r','165','-o',file,phrase]);
     const bytes = execFileSync('ffmpeg', ['-v','error','-i',file,'-ar','48000','-ac','1','-f','s16le','-']);
     fs.unlinkSync(file);
     parts.push(Buffer.alloc(96000*8),bytes);
@@ -31,13 +31,13 @@ async function run() {
   try {
     const page = await browser.newPage();
     await page.goto(url);
-    for (const name of ['打开时钟','世界时钟']) {
+    for (const name of ['Open Clock','World Clock']) {
       const response=page.waitForResponse(r=>r.url().endsWith('/api/text'),{timeout:90000})
       await page.getByRole('button',{name,exact:true}).click()
       const result=await (await response).json()
       if (!result.verified || !result.events.some(e=>e.tool==='iphone')) throw Error('Check device before continuing')
     }
-    await page.getByText('显示手机画面').click();
+    await page.getByText('Show iPhone').click();
     await page.waitForSelector('img:visible',{timeout:5300});
     const records=[], confirmed=new Set();
     page.on('request',r=>{

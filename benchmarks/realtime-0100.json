@@ -1,0 +1,631 @@
+{
+  "build": "0.10.0 (29)",
+  "input": "Synthetic Mandarin via Swift 32 ms blocks at real time. Local SenseVoice and Qwen3 0.6B. Physical iPhone over USB. Concurrent frame sampling.",
+  "units": "ms",
+  "definition": {
+    "speech": "Estimated utterance duration",
+    "gate": "Silence before commit",
+    "asr": "Time from provisional WAV submission to transcript. Overlaps gate.",
+    "route": "Local plan selection",
+    "sent": "Last voiced frame to start of the phone request",
+    "motion": "First sampled frame with mean absolute grayscale change over 10 from pre-command baseline. Does not verify editor.",
+    "gap": "Frame interval around the measured change",
+    "editor": "Last voiced frame to recipient and empty editor check",
+    "draft": "Last voiced frame to exact native text readback",
+    "reply": "Last voiced frame to response, including exclusive foreground verification for launches",
+    "tool": "Last voiced frame to tool readiness, estimated from chunk time and controller readiness"
+  },
+  "groups": {
+    "H": "Five alternating ordinal draft requests after restart followed by four different installed apps, each launched from Clock."
+  },
+  "limitations": [
+    "Warm and cold effects are not isolated for individual apps. The second batch uses an already-running controller.",
+    "Nearest-rank p95 is the observed maximum for these sample sizes.",
+    "Draft trials use the ThreadLab offline test surface. No public delivery measurement.",
+    "A visible transition alone does not prove content readiness. Measurements are from a small sequential sample.",
+    "Visual-only third-party comment sheets are outside the native draft cohort. A prior device run reached the intended editor but failed to verify draft insertion. No public submission is verified.",
+    "The first frame is a USB observation. Dispatch and editor times combine relative engine durations with the audio chunk wall-clock timestamp."
+  ],
+  "draft": {
+    "count": 5,
+    "summary": {
+      "speech": {
+        "n": 5,
+        "p50": 2045,
+        "p95": 2064
+      },
+      "gate": {
+        "n": 5,
+        "p50": 305,
+        "p95": 500
+      },
+      "asr": {
+        "n": 5,
+        "p50": 105,
+        "p95": 265
+      },
+      "route": {
+        "n": 5,
+        "p50": 101,
+        "p95": 122
+      },
+      "sent": {
+        "n": 5,
+        "p50": 373,
+        "p95": 563
+      },
+      "motion": {
+        "n": 5,
+        "p50": 769,
+        "p95": 977
+      },
+      "gap": {
+        "n": 5,
+        "p50": 53,
+        "p95": 101
+      },
+      "editor": {
+        "n": 5,
+        "p50": 862,
+        "p95": 1023
+      },
+      "draft": {
+        "n": 5,
+        "p50": 1674,
+        "p95": 1817
+      },
+      "reply": {
+        "n": 5,
+        "p50": 1678,
+        "p95": 1830
+      }
+    },
+    "trials": [
+      {
+        "batch": "H",
+        "target": "row1",
+        "correct": true,
+        "speech": 2045,
+        "gate": 500,
+        "asr": 265,
+        "route": 122,
+        "tool": 491,
+        "sent": 563,
+        "motion": 977,
+        "gap": 101,
+        "editor": 1023,
+        "draft": 1817,
+        "reply": 1830
+      },
+      {
+        "batch": "H",
+        "target": "row2",
+        "correct": true,
+        "speech": 1696,
+        "gate": 313,
+        "asr": 93,
+        "route": 99,
+        "tool": 297,
+        "sent": 368,
+        "motion": 784,
+        "gap": 53,
+        "editor": 857,
+        "draft": 1435,
+        "reply": 1455
+      },
+      {
+        "batch": "H",
+        "target": "row1",
+        "correct": true,
+        "speech": 2048,
+        "gate": 294,
+        "asr": 135,
+        "route": 62,
+        "tool": 293,
+        "sent": 373,
+        "motion": 754,
+        "gap": 93,
+        "editor": 862,
+        "draft": 1677,
+        "reply": 1680
+      },
+      {
+        "batch": "H",
+        "target": "row2",
+        "correct": true,
+        "speech": 1697,
+        "gate": 305,
+        "asr": 98,
+        "route": 106,
+        "tool": 301,
+        "sent": 377,
+        "motion": 769,
+        "gap": 52,
+        "editor": 854,
+        "draft": 1450,
+        "reply": 1457
+      },
+      {
+        "batch": "H",
+        "target": "row1",
+        "correct": true,
+        "speech": 2064,
+        "gate": 294,
+        "asr": 105,
+        "route": 101,
+        "tool": 293,
+        "sent": 362,
+        "motion": 741,
+        "gap": 45,
+        "editor": 869,
+        "draft": 1674,
+        "reply": 1678
+      }
+    ]
+  },
+  "launch": {
+    "count": 4,
+    "summary": {
+      "speech": {
+        "n": 4,
+        "p50": 977.5,
+        "p95": 1280
+      },
+      "gate": {
+        "n": 4,
+        "p50": 318.5,
+        "p95": 321
+      },
+      "asr": {
+        "n": 4,
+        "p50": 126.0,
+        "p95": 134
+      },
+      "route": {
+        "n": 4,
+        "p50": 100.5,
+        "p95": 201
+      },
+      "sent": {
+        "n": 4,
+        "p50": 335.5,
+        "p95": 428
+      },
+      "motion": {
+        "n": 4,
+        "p50": 522.0,
+        "p95": 566
+      },
+      "gap": {
+        "n": 4,
+        "p50": 87.5,
+        "p95": 189
+      },
+      "reply": {
+        "n": 4,
+        "p50": 1173.0,
+        "p95": 1270
+      }
+    },
+    "trials": [
+      {
+        "batch": "H",
+        "target": "com.apple.Preferences",
+        "correct": true,
+        "speech": 898,
+        "gate": 321,
+        "asr": 119,
+        "route": 201,
+        "tool": 418,
+        "sent": 428,
+        "motion": 566,
+        "gap": 40,
+        "reply": 1270
+      },
+      {
+        "batch": "H",
+        "target": "com.apple.Maps",
+        "correct": true,
+        "speech": 992,
+        "gate": 316,
+        "asr": 134,
+        "route": 105,
+        "tool": 335,
+        "sent": 343,
+        "motion": 470,
+        "gap": 95,
+        "reply": 1174
+      },
+      {
+        "batch": "H",
+        "target": "com.tencent.xin",
+        "correct": true,
+        "speech": 963,
+        "gate": 318,
+        "asr": 98,
+        "route": 96,
+        "tool": 318,
+        "sent": 328,
+        "motion": 519,
+        "gap": 80,
+        "reply": 1172
+      },
+      {
+        "batch": "H",
+        "target": "com.xingin.discover",
+        "correct": true,
+        "speech": 1280,
+        "gate": 319,
+        "asr": 133,
+        "route": 85,
+        "tool": 317,
+        "sent": 324,
+        "motion": 525,
+        "gap": 189,
+        "reply": 1160
+      }
+    ]
+  },
+  "previous_build": {
+    "build": "0.10.0 (27)",
+    "input": "Synthetic Mandarin via Swift 32 ms blocks at real time. Local SenseVoice and Qwen3 0.6B. Physical iPhone over USB. Concurrent frame sampling.",
+    "units": "ms",
+    "definition": {
+      "speech": "Estimated utterance duration",
+      "gate": "Silence before commit",
+      "asr": "Time from provisional WAV submission to transcript. Overlaps gate.",
+      "route": "Local plan selection",
+      "sent": "Last voiced frame to start of the phone request",
+      "motion": "First sampled frame with mean absolute grayscale change over 10 from pre-command baseline. Does not verify editor.",
+      "gap": "Frame interval around the measured change",
+      "editor": "Last voiced frame to recipient and empty editor check",
+      "draft": "Last voiced frame to exact native text readback",
+      "reply": "Last voiced frame to response, including exclusive foreground verification for launches"
+    },
+    "groups": {
+      "D": "First post-restart run. The desktop was also restoring accessibility.",
+      "E": "Subsequent replay after accessibility was restored. Each launch started in Clock."
+    },
+    "limitations": [
+      "Warm and cold effects are not isolated for individual apps. The second batch uses an already-running controller.",
+      "Nearest-rank p95 is the observed maximum for these sample sizes.",
+      "Draft trials use the ThreadLab offline test surface. No public delivery measurement.",
+      "A pre-fix prompt echoed the comment in 5 of 5 attempts. These rejected drafts are excluded from the post-fix totals.",
+      "An earlier unqualified request for an app absent from the phone went to the desktop planner and took 26959 ms. It is excluded from the installed-app cohort."
+    ],
+    "draft": {
+      "count": 10,
+      "summary": {
+        "speech": {
+          "n": 10,
+          "p50": 2047.5,
+          "p95": 2052
+        },
+        "gate": {
+          "n": 10,
+          "p50": 459.5,
+          "p95": 539
+        },
+        "asr": {
+          "n": 10,
+          "p50": 277.0,
+          "p95": 502
+        },
+        "route": {
+          "n": 10,
+          "p50": 90.0,
+          "p95": 113
+        },
+        "sent": {
+          "n": 10,
+          "p50": 548.5,
+          "p95": 809
+        },
+        "motion": {
+          "n": 10,
+          "p50": 937.5,
+          "p95": 1332
+        },
+        "gap": {
+          "n": 10,
+          "p50": 57.5,
+          "p95": 97
+        },
+        "editor": {
+          "n": 10,
+          "p50": 1049.5,
+          "p95": 1400
+        },
+        "draft": {
+          "n": 10,
+          "p50": 1823.5,
+          "p95": 2063
+        },
+        "reply": {
+          "n": 10,
+          "p50": 1827.5,
+          "p95": 2143
+        }
+      },
+      "trials": [
+        {
+          "batch": "D",
+          "target": "row1",
+          "correct": true,
+          "speech": 2047,
+          "gate": 436,
+          "asr": 253,
+          "route": 80,
+          "tool": 433,
+          "sent": 510,
+          "motion": 911,
+          "gap": 50,
+          "editor": 1005,
+          "draft": 1810,
+          "reply": 1815
+        },
+        {
+          "batch": "D",
+          "target": "row2",
+          "correct": true,
+          "speech": 1695,
+          "gate": 513,
+          "asr": 318,
+          "route": 106,
+          "tool": 523,
+          "sent": 592,
+          "motion": 988,
+          "gap": 62,
+          "editor": 1101,
+          "draft": 1687,
+          "reply": 1705
+        },
+        {
+          "batch": "D",
+          "target": "row1",
+          "correct": true,
+          "speech": 2048,
+          "gate": 510,
+          "asr": 320,
+          "route": 99,
+          "tool": 514,
+          "sent": 586,
+          "motion": 983,
+          "gap": 48,
+          "editor": 1075,
+          "draft": 1891,
+          "reply": 1900
+        },
+        {
+          "batch": "D",
+          "target": "row2",
+          "correct": true,
+          "speech": 1654,
+          "gate": 539,
+          "asr": 502,
+          "route": 113,
+          "tool": 723,
+          "sent": 809,
+          "motion": 1332,
+          "gap": 62,
+          "editor": 1400,
+          "draft": 2006,
+          "reply": 2050
+        },
+        {
+          "batch": "D",
+          "target": "row1",
+          "correct": true,
+          "speech": 2051,
+          "gate": 519,
+          "asr": 452,
+          "route": 83,
+          "tool": 634,
+          "sent": 703,
+          "motion": 1081,
+          "gap": 65,
+          "editor": 1227,
+          "draft": 2063,
+          "reply": 2143
+        },
+        {
+          "batch": "E",
+          "target": "row1",
+          "correct": true,
+          "speech": 2050,
+          "gate": 472,
+          "asr": 301,
+          "route": 71,
+          "tool": 471,
+          "sent": 539,
+          "motion": 914,
+          "gap": 57,
+          "editor": 1024,
+          "draft": 1837,
+          "reply": 1840
+        },
+        {
+          "batch": "E",
+          "target": "row2",
+          "correct": true,
+          "speech": 1696,
+          "gate": 310,
+          "asr": 143,
+          "route": 67,
+          "tool": 308,
+          "sent": 379,
+          "motion": 831,
+          "gap": 97,
+          "editor": 871,
+          "draft": 1461,
+          "reply": 1465
+        },
+        {
+          "batch": "E",
+          "target": "row1",
+          "correct": true,
+          "speech": 2052,
+          "gate": 447,
+          "asr": 244,
+          "route": 97,
+          "tool": 447,
+          "sent": 558,
+          "motion": 961,
+          "gap": 47,
+          "editor": 1087,
+          "draft": 1896,
+          "reply": 1899
+        },
+        {
+          "batch": "E",
+          "target": "row2",
+          "correct": true,
+          "speech": 1697,
+          "gate": 362,
+          "asr": 162,
+          "route": 101,
+          "tool": 361,
+          "sent": 423,
+          "motion": 858,
+          "gap": 55,
+          "editor": 906,
+          "draft": 1504,
+          "reply": 1507
+        },
+        {
+          "batch": "E",
+          "target": "row1",
+          "correct": true,
+          "speech": 2049,
+          "gate": 322,
+          "asr": 136,
+          "route": 78,
+          "tool": 317,
+          "sent": 389,
+          "motion": 789,
+          "gap": 58,
+          "editor": 873,
+          "draft": 1684,
+          "reply": 1692
+        }
+      ]
+    },
+    "launch": {
+      "count": 5,
+      "summary": {
+        "speech": {
+          "n": 5,
+          "p50": 993,
+          "p95": 1285
+        },
+        "gate": {
+          "n": 5,
+          "p50": 322,
+          "p95": 329
+        },
+        "asr": {
+          "n": 5,
+          "p50": 287,
+          "p95": 1325
+        },
+        "route": {
+          "n": 5,
+          "p50": 105,
+          "p95": 172
+        },
+        "sent": {
+          "n": 5,
+          "p50": 484,
+          "p95": 1564
+        },
+        "motion": {
+          "n": 5,
+          "p50": 634,
+          "p95": 1802
+        },
+        "gap": {
+          "n": 5,
+          "p50": 92,
+          "p95": 182
+        },
+        "reply": {
+          "n": 5,
+          "p50": 1324,
+          "p95": 2764
+        }
+      },
+      "trials": [
+        {
+          "batch": "E",
+          "target": "com.apple.Preferences",
+          "correct": true,
+          "speech": 895,
+          "gate": 321,
+          "asr": 175,
+          "route": 136,
+          "tool": 408,
+          "sent": 424,
+          "motion": 555,
+          "gap": 106,
+          "reply": 1268
+        },
+        {
+          "batch": "E",
+          "target": "com.apple.Maps",
+          "correct": true,
+          "speech": 993,
+          "gate": 322,
+          "asr": 161,
+          "route": 105,
+          "tool": 362,
+          "sent": 396,
+          "motion": 544,
+          "gap": 92,
+          "reply": 1271
+        },
+        {
+          "batch": "E",
+          "target": "com.tencent.xin",
+          "correct": true,
+          "speech": 955,
+          "gate": 324,
+          "asr": 299,
+          "route": 75,
+          "tool": 475,
+          "sent": 484,
+          "motion": 634,
+          "gap": 44,
+          "reply": 1324
+        },
+        {
+          "batch": "E",
+          "target": "com.xingin.discover",
+          "correct": true,
+          "speech": 1285,
+          "gate": 319,
+          "asr": 1325,
+          "route": 101,
+          "tool": 1549,
+          "sent": 1564,
+          "motion": 1802,
+          "gap": 57,
+          "reply": 2764
+        },
+        {
+          "batch": "E",
+          "target": "com.zhiliaoapp.musically",
+          "correct": true,
+          "speech": 1115,
+          "gate": 329,
+          "asr": 287,
+          "route": 172,
+          "tool": 557,
+          "sent": 570,
+          "motion": 798,
+          "gap": 182,
+          "reply": 1430
+        }
+      ]
+    }
+  }
+}

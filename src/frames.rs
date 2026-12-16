@@ -224,3 +224,351 @@ mod tests {
         }
     }
 }
+
+pub mod panel {
+    // Recognize the three apertures in a filled discussion balloon. No device,
+    // app package, fixed tap point, template screenshot or user words are needed.
+    use crate::frames::{Feed, Frame};
+    use jpeg_decoder::{Decoder, PixelFormat};
+    use std::time::{Duration, Instant};
+    use tokio::sync::watch;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Point {
+        pub x: u32,
+        pub y: u32,
+    }
+    impl Point {
+        fn agrees(self, other: Self) -> bool {
+            self.x.abs_diff(other.x) <= 10 && self.y.abs_diff(other.y) <= 6
+        }
+    }
+    struct Gray {
+        w: usize,
+        h: usize,
+        p: Vec<u8>,
+    }
+    impl Gray {
+        fn decode(jpeg: &[u8]) -> Option<Self> {
+            let mut d = Decoder::new(jpeg);
+            d.set_max_decoding_buffer_size(48_000_000);
+            d.scale(276, 460).ok()?;
+            let rgb = d.decode().ok()?;
+            let info = d.info()?;
+            let (w, h) = (info.width as usize, info.height as usize);
+            if w < 180 || h < w || info.pixel_format != PixelFormat::RGB24 {
+                return None;
+            }
+            let p = rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|v| ((v[0] as u16 + 2 * v[1] as u16 + v[2] as u16) / 4) as u8)
+                .collect();
+            Some(Self { w, h, p })
+        }
+
+        fn icon(&self) -> Option<Point> {
+            let mut hit: Option<Point> = None;
+            // Derive icon scale from the spacing of three dark dots enclosed
+            // by a bright shell. Require a vertical stack of adjacent controls.
+            let min = (self.w / 80).max(3);
+            let max = self.w / 32;
+            for y in self.h / 6..self.h - self.h / 6 {
+                let row = &self.p[y * self.w..(y + 1) * self.w];
+                let mut dots = [0usize; 3];
+                let mut start = 0;
+                for (x, &lum) in row.iter().enumerate() {
+                    if lum < 176 {
+                        continue;
+                    }
+                    let width = x - start;
+                    let mid = (start + x) / 2;
+                    start = x + 1;
+                    if !(2..=max).contains(&width) || row[mid] > 155 {
+                        continue;
+                    }
+                    dots.rotate_left(1);
+                    dots[2] = mid;
+                    let [a, b, c] = dots;
+                    let dist = (c - a) / 2;
+                    if a == 0
+                        || !(min..=max).contains(&dist)
+                        || (c - b).abs_diff(b - a) > 1
+                        || b < 3 * dist
+                        || b + 3 * dist >= self.w
+                        || (b > self.w / 4 && b < 3 * self.w / 4)
+                        || row[a] > 155
+                        || row[b] > 155
+                        || row[c] > 155
+                    {
+                        continue;
+                    }
+                    let white = |x: usize, y: usize| self.p[y * self.w + x] > 188;
+                    if !white((a + b) / 2, y)
+                        || !white((b + c) / 2, y)
+                        || !white(a - dist / 2, y)
+                        || !white(c + dist / 2, y)
+                    {
+                        continue;
+                    }
+                    let mut shell = 0;
+                    for offset in [dist * 3 / 4, dist] {
+                        for yy in [y - offset, y + offset] {
+                            for xx in a..=c {
+                                shell += usize::from(white(xx, yy))
+                            }
+                        }
+                    }
+                    if shell * 10 < 4 * (c - a + 1) * 8 {
+                        continue;
+                    }
+                    let group = |above: bool| {
+                        (5 * dist..12 * dist).any(|dy| {
+                            let yy = if above { y - dy } else { y + dy };
+                            (b - dist..=b + dist).filter(|&xx| white(xx, yy)).count() * 4
+                                >= (2 * dist + 1) * 3
+                        })
+                    };
+                    if y < 12 * dist || y + 12 * dist >= self.h || !group(true) || !group(false) {
+                        continue;
+                    }
+                    let point = Point {
+                        x: (b * 1000 / self.w) as u32,
+                        y: (y * 1000 / self.h) as u32,
+                    };
+                    if hit.is_some_and(|p| !p.agrees(point)) {
+                        return None;
+                    }
+                    hit = Some(point);
+                }
+            }
+            hit
+        }
+
+        // Height of a contiguous, predominantly uniform sheet growing up
+        // from the lower edge. This is a transition signal, not proof of content.
+        fn sheet(&self) -> u32 {
+            let mut best = 0;
+            for dark in [true, false] {
+                let mut gaps = 0;
+                let mut height = 0;
+                for (i, row) in self.p.chunks_exact(self.w).rev().enumerate() {
+                    let flat = row
+                        .iter()
+                        .filter(|&&v| if dark { v < 43 } else { v > 225 })
+                        .count();
+                    if flat * 5 >= self.w * 3 {
+                        height = i + 1;
+                        gaps = 0;
+                    } else {
+                        gaps += 1;
+                        if gaps > self.h / 30 {
+                            break;
+                        }
+                    }
+                }
+                best = best.max(height);
+            }
+            (best * 1000 / self.h) as u32
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct Sample {
+        pub at: Instant,
+        pub seq: u64,
+        pub sheet: u32,
+        pub point: Option<Point>,
+        pub size: (usize, usize),
+    }
+    impl Sample {
+        fn from(frame: Frame) -> Option<Self> {
+            let g = Gray::decode(&frame.jpeg)?;
+            Some(Self {
+                seq: frame.seq,
+                at: frame.at,
+                sheet: g.sheet(),
+                point: g.icon(),
+                size: (g.w, g.h),
+            })
+        }
+        pub fn matches(&self, other: &Self) -> bool {
+            self.size == other.size
+                && self
+                    .point
+                    .zip(other.point)
+                    .is_some_and(|(a, b)| a.agrees(b))
+        }
+    }
+    #[derive(Clone)]
+    pub struct Tracker(watch::Receiver<Option<Sample>>);
+    impl Tracker {
+        // No second USB connection or independent lease. A paused preview
+        // clears the track and two new frames are required to re-establish it.
+        pub fn follow(mut feed: Feed) -> Self {
+            let (tx, rx) = watch::channel(None);
+            tokio::spawn(async move {
+                let mut previous: Option<Sample> = None;
+                while feed.rx.changed().await.is_ok() {
+                    let f = feed.rx.borrow_and_update().clone();
+                    let Some(f) = f else {
+                        previous = None;
+                        tx.send_replace(None);
+                        continue;
+                    };
+                    let raw = tokio::task::spawn_blocking(move || Sample::from(f))
+                        .await
+                        .ok()
+                        .flatten();
+                    let mut tracked = raw.clone();
+                    if let Some(s) = tracked.as_mut()
+                        && !previous.as_ref().is_some_and(|p| {
+                            s.at.duration_since(p.at) < Duration::from_millis(200) && p.matches(s)
+                        })
+                    {
+                        s.point = None;
+                    }
+                    previous = raw;
+                    tx.send_replace(tracked);
+                    if tx.is_closed() {
+                        break;
+                    }
+                }
+            });
+            Self(rx)
+        }
+        pub fn recent(&self) -> Option<Sample> {
+            self.0
+                .borrow()
+                .clone()
+                .filter(|s| s.at.elapsed() < Duration::from_millis(140))
+        }
+        // Reacquire a temporarily missing track using new frames only.
+        // Never extend a stale point's lifetime to survive a stalled stream.
+        pub async fn locate(&self) -> Option<Sample> {
+            let mut changes = self.0.clone();
+            tokio::time::timeout(Duration::from_millis(250), async {
+                loop {
+                    let current = changes.borrow_and_update().clone();
+                    if let Some(s) = current
+                        && s.at.elapsed() < Duration::from_millis(140)
+                        && s.point.is_some()
+                    {
+                        return Some(s);
+                    }
+                    changes.changed().await.ok()?;
+                }
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        pub async fn next(&mut self) -> Option<Sample> {
+            self.0.changed().await.ok()?;
+            self.0.borrow_and_update().clone()
+        }
+    }
+
+    // Read the header or composer on the new sheet. A navigation animation
+    // or changing background video alone is insufficient evidence.
+    pub fn is_discussion(page: &serde_json::Value) -> bool {
+        page["verified"] == true
+            && page["ocr"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    let text = row[0].as_str().unwrap_or_default().trim().to_lowercase();
+                    let y = row[2].as_u64().unwrap_or_default();
+                    let title = text
+                        .split_whitespace()
+                        .any(|s| matches!(s, "comments" | "comment"))
+                        || text.ends_with("评论")
+                        || text.ends_with("則留言");
+                    (title && (text.chars().any(|c| c.is_ascii_digit()) || y > 740))
+                        || (y > 740
+                            && [
+                                "add comment",
+                                "说点什么",
+                                "添加评论",
+                                "写下你的评论",
+                                "留下评论",
+                            ]
+                            .iter()
+                            .any(|k| text.starts_with(k)))
+                })
+            })
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[tokio::test]
+        async fn waits_for_fresh_evidence_instead_of_extending_old_coordinates() {
+            let mut sample = Sample {
+                at: Instant::now() - Duration::from_secs(1),
+                seq: 1,
+                point: Some(Point { x: 221, y: 513 }),
+                sheet: 0,
+                size: (320, 640),
+            };
+            let (tx, rx) = watch::channel(Some(sample.clone()));
+            let tracker = Tracker(rx);
+            let (seen, _) = tokio::join!(tracker.locate(), async {
+                tokio::task::yield_now().await;
+                sample.at = Instant::now();
+                sample.seq = 2;
+                tx.send_replace(Some(sample));
+            });
+            assert_eq!(seen.unwrap().seq, 2);
+            tx.send_replace(None);
+            drop(tx);
+            assert!(tracker.locate().await.is_none());
+        }
+        #[test]
+        fn ignores_flat_and_truncated_frames() {
+            assert!(Gray::decode(&[1, 2, 3]).is_none());
+            for c in [0, 125, 255] {
+                let gray = Gray {
+                    w: 270,
+                    h: 580,
+                    p: vec![c; 270 * 580],
+                };
+                assert!(gray.icon().is_none());
+            }
+        }
+        #[test]
+        fn distinguish_balloon_from_adjacent_controls_and_ambiguous_frames() {
+            let mut g = Gray {
+                w: 300,
+                h: 640,
+                p: vec![60; 300 * 640],
+            };
+            for (x, y) in [(270, 340), (28, 420)] {
+                for dy in -10i32..=10 {
+                    for dx in -11i32..=11 {
+                        if dx * dx + dy * dy < 116
+                            && !(dy.abs() <= 1 && [-6, 0, 6].iter().any(|d| (dx - d).abs() <= 1))
+                        {
+                            g.p[((y + dy) * 300 + x + dx) as usize] = 240;
+                        }
+                    }
+                }
+                for dy in [-45, 45] {
+                    for dx in -10..=10 {
+                        g.p[((y + dy) * 300 + x + dx) as usize] = 240;
+                    }
+                }
+                if x == 270 {
+                    let pos = g.icon().unwrap();
+                    assert!(pos.x.abs_diff(900) < 5 && pos.y.abs_diff(531) < 5);
+                }
+            }
+            assert!(g.icon().is_none());
+        }
+        #[test]
+        fn screen_change_is_not_confirmation() {
+            let page = |s| serde_json::json!({"verified":true,"ocr":[[s,500,320]]});
+            assert!(!is_discussion(&page("42 likes")));
+            assert!(is_discussion(&page("42 comments")));
+            assert!(is_discussion(&page("42 条评论")));
+        }
+    }
+}

@@ -1,39 +1,23 @@
-# 搭手 · Sidehand 0.2 / 0.3
+# Native controller, versions 0.2 and 0.3
 
-[当前版本使用说明](live.md)
+This is the historical Sidehand implementation. See [current setup](../README.md#build), [speech experiments](voice-context.md) and [the later live agent](live.md).
 
-[0.3 版的语音、镜像与实测记录](voice-context.md)
+Control–Option–Space toggled the input bar. Clicking the microphone enabled speech. Option-click recorded a complete utterance for manual submission with the blue arrow. The manual gate rejected recordings beyond about 16 seconds. Stop cancelled pending work, including the preview. An issued gesture could still complete.
 
-打开 Sidehand.app，按 ⌃⌥空格显示或收起输入条。麦克风默认关闭。点麦克风开始说话，点黑色停止键或用菜单栏停止。语音和文字共用同一个执行器。
+## Execution
 
-长句可以按住 ⌥ 点击麦克风，或从菜单栏选「录完整句，手动提交」。说完点蓝色上箭头，想放弃就点黑色停止键。手动模式最多接收约 16 秒，超出后整句放弃。菜单栏里也能打开浏览器控制台，查看 USB 画面和计时。
+The [Skydive demonstration](https://openai.com/index/meet-skydive/) informed the interruptible overlay. [Open Skydive](https://github.com/Rikinshah787/open-skydive/blob/786b784db7d20a803b5328fbe234c89ab324a5ec/src/agent/live.rs#L803-L824) informed the separation of input and execution. The [AppKit client](../native/main.swift) surfaced the active task and stop control. [Audio processing](../native/Audio.swift) began local recognition and phone reads during pauses. Speech and typed commands used the same executor.
 
-先输入「手机打开时钟」，再试「电脑打开计算器，同时手机打开秒表」。手机只切换到秒表页面。用「电脑隐藏计算器，再手机世界时钟」可以看出顺序执行的区别。前一步没有通过核验，后续步骤会停止。并行操作可能只有一台设备成功，看清回执后再决定下一步。
+The early parser validated the entire sentence before dispatch. Independent Mac and phone actions ran together. A sequential clause waited for its predecessor to verify. Opening Calculator and selecting Stopwatch left the timer stopped. A partial success on one device needed reconciliation before retrying. A cancelled prefetch could release a read lock for another attempt without repeating a gesture.
 
-## 和 Skydive 对齐的部分
+The [Mac worker](../native/Desktop.swift) checked foreground changes. Opening Downloads confirmed only that Finder came forward. Text drafts used unique files in `~/Library/Application Support/Sidehand/Drafts` and a readback before opening TextEdit. The [phone adapter](../src/phone.rs) located tabs from live bounds, issued a 34 ms touch and read back selection. This local vocabulary had limited coverage. See the current [trust boundary](../README.md#tool-interfaces) before enabling network features.
 
-[官方演示与产品说明](https://openai.com/index/meet-skydive/)展示了怎样在桌面上用语音或文字发起任务，随时打断它。输入条和工作状态按照用户提供的录屏实现。参考 [Open Skydive 在动作期间继续监听的做法](https://github.com/Rikinshah787/open-skydive/blob/786b784db7d20a803b5328fbe234c89ab324a5ec/src/agent/live.rs#L803-L824)，麦克风和取消请求独立于设备操作。这里没有使用官方私有模型或内部源码。
+## Recorded results
 
-| 部件 | 当前行为 |
-| --- | --- |
-| [原生悬浮窗](../native/main.swift) | AppKit 面板浮在桌面上方，输入时显示文字框，工作时用蓝色光团、任务名称和停止键反馈 |
-| [语音](../native/Audio.swift) | 本机 SenseVoice 处理普通话，保留 whisper.cpp 选项。检测到短暂停顿先并行识别和读屏，确认句尾才允许动作 |
-| [Rust 指令解析](../src/router.rs) | 先解析整句。用「同时」把任务分给两台设备，用「再」串起有先后关系的任务 |
-| [执行与取消](../src/engine.rs) | 两端分别核验。点击已经发出时，停止只能取消后续步骤。刚撤销的语音若占用读屏锁，下一句确认后可重新尝试读取，不重发点击 |
-| [Mac](../native/Desktop.swift) | 常驻进程使用系统接口切换应用和检查前台，能隐藏计算器、请求打开下载目录和创建纯文本草稿。目录只检查 Finder 前台。草稿写入后读回内容 |
-| [iPhone](../src/phone.rs) | 复用 iPhone Use 会话，按系统界面树定位按钮，经 WDA 发送 34 毫秒触摸，再读回选中项。可打开已验证安装的应用，按实际界面定位系统底栏和翻页 |
+- Native taps took 556–589 ms to acknowledge. Short W3C touches took 412–461 ms. Both groups verified selection separately.
+- One [cold start](../benchmarks/legacy/zh/cold-start.jsonl) took 2,072 ms. An [early two-device run](../benchmarks/legacy/zh/sidehand-dual.jsonl) took up to 1,391 ms. An unavailable preview could prevent dispatch.
+- The [installed build](../benchmarks/legacy/zh/dual-installed.jsonl) confirmed both devices in 6/6 alternating text trials, 570–770 ms. A [native input](../benchmarks/legacy/zh/sidehand-native.json) took 666 ms.
+- The [development browser](../benchmarks/legacy/zh/sidehand-browser.jsonl) completed 12 trials under one second. The [interrupted replay](../benchmarks/legacy/zh/sidehand-interrupted.jsonl) refused one busy-device tap. Discard timing comparisons for that run because the old harness mispaired results. After pairing by ID, [12/12](../benchmarks/legacy/zh/browser-installed.jsonl) succeeded and 10 finished under one second, median 895 ms and maximum 1,416 ms.
+- [A long pause](../benchmarks/legacy/zh/native-partial.jsonl) split one command early. The first clause took nearly six seconds. [Manual submission](../benchmarks/legacy/zh/manual-voice.json) confirmed Calculator at 304 ms and Stopwatch at 805 ms after handing the complete file to Rust. The test bypassed hardware capture and excluded the wait for submission.
 
-输入 `电脑新建草稿「Hello」` 可以创建新文件。文件保存在 `~/Library/Application Support/Sidehand/Drafts`，用 TextEdit 打开。文件名随机生成，不替换已有文件。创建草稿只接受文字输入。
-
-目前支持的命令由本地词表决定。无法像官方产品那样自由看懂整个桌面、跨任意应用推理和标注。下一步可以让多模态模型只负责提出候选步骤，让本地执行器核验目标和结果。当前没有将屏幕或音频上传到外部模型。语音识别前可能预读已连接手机的画面。仅在可信的单用户 Mac 上运行。
-
-## 0.2 版实测与复现
-
-- 在同一台 iPhone 上交替执行原生 tap 和 W3C 触摸。原生点击回执在 556 至 589 毫秒之间，短触摸在 412 至 461 毫秒之间。两组均读回目标选中状态。此处只测发送到回执。
-- [开发阶段的冷启动](cold-start.jsonl)有一次用了 2072 毫秒。[第一批双端操作](sidehand-dual.jsonl)有一条用了 1391 毫秒。也遇到过预览未就绪，程序在点击前退出。
-- [最终安装版](dual-installed.jsonl)先打开时钟、回到世界时钟，然后用文字交替执行两条双端指令各三次。每次都检查两台设备的结果。六条全都通过，最快 570 毫秒，最慢 770 毫秒。另一次[原生输入条测试](sidehand-native.json)从提交文字到核实两端共 666 毫秒。
-- [开发版浏览器回放](sidehand-browser.jsonl)的 12 条短指令都在一秒内核实。另一次[安装后回放](sidehand-interrupted.jsonl)有一次因设备忙拒绝点击。旧测速脚本在失败后没能正确匹配耗时，该轮只保留结果，不拿它的分位数做比较。新版按请求编号配对。
-- 用 `node scripts/browser-bench.cjs` 测量播放合成普通话的最后一个有声块到浏览器获得核验结果。前提是时钟可用、麦克风由 Chrome 虚拟设备提供、预览已开。每组 12 条，按最近秩取分位数，P95 是本组最大值。
-- 原生麦克风路径另用模拟采样检查。[一次带停顿的长句](native-partial.jsonl)在第一段就断句，第一段还耗时近 6 秒。短句建议一次只说一个动作。跨设备长句用手动提交或文字，避免过早执行前半句。没有在用户的物理麦克风上录音。
-- [最终浏览器复测](browser-installed.jsonl)的 12 条短指令全部到达预期标签，10 条在一秒内核实。中位耗时 895 毫秒，最慢 1416 毫秒。该轮在修复读屏锁和计时配对之后，增加原生手动提交按钮之前。控制器二进制与最终安装版逐字节相同。
-- [手动提交测试](manual-voice.json)把同一句合成语音直接送进 Swift 采样处理函数，再调用提交。界面没有提前发出指令。完整音频交给 Rust 后，304 毫秒确认 Mac 计算器，805 毫秒确认手机秒表。这个数字不包含录音时长、等用户提交的时间和硬件采集延迟。
+Run `node scripts/browser-bench.cjs` with Clock open, preview active and a Chrome virtual microphone. The clock starts at the final voiced block. Each group has 12 synthetic Mandarin trials. Nearest-rank P95 equals the maximum.

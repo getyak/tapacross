@@ -11,7 +11,7 @@ bundle=com.getyak.tapacross.pocket
 cat >"$app/Info.plist" <<EOF
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>TapAcross</string>
-<key>CFBundleDisplayName</key><string>搭手</string>
+<key>CFBundleDisplayName</key><string>TapAcross</string>
 <key>CFBundleExecutable</key><string>TapAcross</string>
 <key>CFBundleIdentifier</key><string>$bundle</string>
 <key>CFBundlePackageType</key><string>APPL</string>

@@ -1,33 +1,36 @@
-# 搭手 0.3 实测
+# Speech and device context in 0.3
 
-点输入条右侧的手机图标，Mac 右侧会出现 iPhone 画面。窗口上边显示手机正在用的应用，下边显示 Mac 的前台应用。请用语音或文字操作，镜像不接收点击。点右上角的 × 收起，或用菜单栏的「停止」同时关闭语音和预览。
+The phone icon opened a read-only mirror with phone and Mac foreground labels. Device queries used current observations. On a phone showing Clock, asking for the bottom tabs and selecting World Clock used labels from that screen. Opening Stopwatch only changed tabs.
 
-先问「现在在哪」。如果电脑正在用 Chrome，手机停在秒表，搭手会分别报出 Chrome 和「时钟 · 秒表」。再问「手机底栏有什么」，它会从当前界面读取标签。可以说「手机点底栏的世界时钟」，也可以直接说「电脑打开计算器，同时手机打开秒表」。手机会停在秒表页，不会自动开始计时。
+## Endpoint and recognition
 
-## 怎样听完一句话
+An early Whisper prompt listed actions. One recording asking for the foreground app was transcribed as an instruction to open Calculator. Moving to [SenseVoice](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) without action hints still produced an incorrect transcript on that sample, but the parser rejected it.
 
-旧版本把常用动作写进 Whisper 的提示词。测试中有一次，录音说「电脑当前应用」，模型返回「电脑打开计算器」。新版默认用本机的 [SenseVoice](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html)，不向模型提示可执行动作。这条录音仍然转写错了，但解析器没有把结果认成指令。
+[Freefall's early pass](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/src/freefall/audio/early.py) and [noise estimation](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/src/freefall/audio/vad.py) informed concurrent recognition and screen reads. This version used 320 ms of silence for short commands and 512 ms for longer speech. Continuation invalidated the provisional result. Option-click supported manual submission for longer pauses. Use the stop control for urgent interruptions. Speech can be misheard and a dispatched tap may complete.
 
-参考 Freefall 的[提前转写](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/src/freefall/audio/early.py)和[噪声估计](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/src/freefall/audio/vad.py)，搭手在停顿时并行转写和读取手机界面，等短句静音 320 毫秒、长句静音 512 毫秒才提交。中途接着说就丢掉旧结果。说话习惯里停顿更长时，按住 ⌥ 点击麦克风，录完再点上箭头。停止也可能听错，紧急时点停止键。已经下发的点击仍可能完成。
+[Local actions](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/src/freefall/instant.py) worked well when the target was clear. Swift supplied foreground and focus, Rust parsed Mandarin, and iPhone Use handled USB.
 
-[Freefall 的本地指令](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/src/freefall/instant.py)适合开应用、切标签这类目标明确的动作。这里用 Rust 解析中文，Swift 获取 Mac 前台和焦点，iPhone Use 提供 USB 画面与操作通道。每次操作前核实当前页面。遇到重名、系统弹窗或画面和选中项不一致，搭手会等新画面或停止。它还不能根据任意屏幕内容规划工作。
+## Measurements
 
-## 真机结果
-
-| 测试 | 结果 |
+| Trial | Observation |
 | --- | --- |
-| [56 条转写对照](voice-asr.jsonl) | 旧版 22 条完全匹配，安装版 31 条。请求耗时中位数 143 → 99 毫秒，P95 为 1185 → 185 毫秒 |
-| [原生语音回放](voice-native.jsonl) | 12 次全部选对，11 次在一秒内确认。中位数 895 毫秒，最慢 1405 毫秒 |
-| [Chrome 虚拟麦克风](voice-browser.jsonl) | 12 次全部选对，11 次在一秒内确认。中位数 920 毫秒，最慢 1003 毫秒。[旧版](browser-installed.jsonl)为 895 和 1416 毫秒 |
-| [一句话并行操作两台设备](voice-dual.jsonl) | 两次都确认了 Mac 计算器和 iPhone 秒表。从尾音到结果分别为 2889 和 1638 毫秒 |
-| Mac 独立 Chrome 测试窗口 | 安装版切到下一个标签页用时 74 毫秒。测试页测得向下移动 700 像素，搭手自己未能确认距离，因此提示人工核对并停止后续动作 |
+| [56 paired clips](../benchmarks/legacy/zh/voice-asr.jsonl) | Exact matches rose from 22 to 31. Median request time fell from 143 to 99 ms and P95 from 1,185 to 185 ms. |
+| [Native replay](../benchmarks/legacy/zh/voice-native.jsonl) | 12/12 correct, 11 under one second. Median 895 ms, maximum 1,405 ms. |
+| [Chrome virtual microphone](../benchmarks/legacy/zh/voice-browser.jsonl) | 12/12 correct, 11 under one second. Median 920 ms, maximum 1,003 ms. [Previous build](../benchmarks/legacy/zh/browser-installed.jsonl) measured 895 and 1,416 ms. |
+| [Two-device command](../benchmarks/legacy/zh/voice-dual.jsonl) | Calculator and Stopwatch confirmed at 2,889 and 1,638 ms after speech ended. |
+| Isolated Chrome | Next tab took 74 ms. The test page recorded a 700 px scroll. The controller could not verify distance and halted dependent actions. |
 
-测试用系统合成的普通话和真实 iPhone。没有录用户的声音。转写对照按相同音频的 SHA-256 配对，忽略标点、空白和部分繁简字差异，包含 curl 调用开销。基础组两版都是 17/28，扩展组从 5/28 变成 14/28。Eddy 快速语音仍有明显误识别。首次开发服务测试的识别请求最慢达 3423 毫秒，安装版数据不代表冷启动。
+The paired test matched synthetic Mandarin audio by SHA-256, normalized punctuation, whitespace and selected script variants and included curl overhead. Base results stayed at 17/28. Extended results rose from 5/28 to 14/28. Fast Eddy speech remained challenging. A development cold request reached 3,423 ms.
 
-短句测试在时钟的四个标签间来回切换。计时从最后一个有声采样块开始，收到选中结果时结束。分位数采用最近秩。原生测试把音频按 32 毫秒的节奏送进 Swift 采样函数，跳过物理麦克风。第一轮用主队列延时批量调度，出现四次确认超时和一次点击结果未知，部分回执计时还混入了下一句。换用独立线程按时送样、按请求编号记录尾音后得到表中结果。这轮复测不能排除机器忙时的超时。
+The Clock test measured the final voiced block through verified selection, using nearest rank. Swift received 32 ms blocks on a dedicated thread with request IDs. Earlier main-queue batching caused four timeouts, one unknown tap and mispaired timings. These replays bypassed microphone hardware.
 
-## 复现和配置
+## Reproduction
 
-运行 `scripts/install-speech.sh` 安装本机语音模型。启动后可运行 `python3 scripts/speech-bench.py .local/base --engine sensevoice` 和 `python3 scripts/speech-bench.py .local/extra --engine sensevoice --extended`。旧版数据取自 6833c78 的 Whisper tiny 服务。转写脚本不操作设备。运行 `node scripts/browser-bench.cjs` 会操作真机，请先看 [README](../README.md) 里的环境要求。
+Use `scripts/install-speech.sh`, then run the harness against the active service.
 
-Mac 切换浏览器标签和翻页需要为搭手开启「隐私与安全性 → 辅助功能」。应用列表来自当前手机的 iPhone Use 安装缓存。可以在 `~/.config/sidehand/phone-names.json` 为已经安装的应用加中文别名，格式为 `{"org.example.Reader":["阅读器"]}`，重启后说「手机打开阅读器」。这份配置只用于本机匹配，不会训练模型。
+```sh
+python3 scripts/speech-bench.py .local/base --engine sensevoice
+python3 scripts/speech-bench.py .local/extra --engine sensevoice --extended
+```
+
+Browser tab navigation and scrolling require Accessibility. Installed phone apps come from the device cache. To add a local display alias, use `{"org.example.Reader":["Bookshelf"]}` in `~/.config/sidehand/phone-names.json` and restart. Aliases do not train the model.

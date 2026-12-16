@@ -2,6 +2,7 @@
 import http.client
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,27 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import sensevoice
 from sensevoice import transcribe
+
+assert sensevoice.engine is None
+with patch.object(sensevoice, "memory_available", return_value=False):
+    assert not sensevoice.warm_if_idle()
+    assert sensevoice.engine is None
+
+with patch.dict(os.environ, SIDEHAND_PRELOAD_ASR="0"):
+    assert sensevoice.preload_if_selected() is None
+    assert sensevoice.engine is None
+with patch.dict(os.environ, SIDEHAND_PRELOAD_ASR="1"), patch.object(sensevoice, "load_model") as load:
+    worker = sensevoice.preload_if_selected()
+    assert sensevoice.recognizer() is load.return_value
+    worker.join()
+    load.assert_called_once_with()
+sensevoice.engine = None
+
+# 32 ms of extra silence used to change the decoded application name.
+signal=np.array([.0009,.2,-.6,.1]+[0.0]*1024,dtype=np.float32)
+for blocks in range(7):
+    padded = np.pad(signal,(512*blocks,0))
+    assert np.array_equal(sensevoice.align_onset(padded,.6),np.pad(signal,(512,0)))
 
 def recognize(x):
     data=io.BytesIO()
@@ -30,6 +52,7 @@ with tempfile.TemporaryDirectory() as folder:
     sample=np.frombuffer(raw,dtype='<i2').astype(float)
     sample/=max(abs(sample))
     normal=recognize(sample*.9)
+    assert sensevoice.engine is not None
     assert '页面' in normal and '签名' in normal
     assert recognize(sample*.008)==normal
     assert not recognize(np.zeros(20000))

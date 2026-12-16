@@ -34,7 +34,7 @@ final class Runtime {
     try launch(
       URL(fileURLWithPath: binary),
       [
-        "-m", model.path, "--host", socket, "-np", "7", "-c", "7168", "-b", "256", "-ub", "128", "-t", "3",
+        "-m", model.path, "--host", socket, "-np", "9", "-c", "9216", "-b", "256", "-ub", "128", "-t", "3",
         "-ngl", "99", "--no-webui", "--log-disable", "-cram", "0",
       ], env)
     return socket
@@ -46,7 +46,9 @@ final class Runtime {
     else { throw CocoaError(.fileNoSuchFile) }
     var env = ProcessInfo.processInfo.environment
     env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    try launch(script, [], env)
+    var speechEnvironment = env
+    speechEnvironment["SIDEHAND_PRELOAD_ASR"] = SpeechMode.read() == .realtime ? "0" : "1"
+    try launch(script, [], speechEnvironment)
     env["SIDEHAND_LIVE_SOCKET"] = try? startRouter(env)
     try launch(base.appendingPathComponent("sidehand-engine"), ["serve"], env)
   }

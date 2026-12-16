@@ -81,7 +81,7 @@ impl Profile {
         let app = xml.root_element();
         ensure!(
             app.attribute("bundleId") == Some(self.bundle.as_str()),
-            "请先打开目标 App"
+            "First open the target App"
         );
         let mut layout = Layout {
             width: num(app, "width")?,

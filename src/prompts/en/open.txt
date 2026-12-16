@@ -1,0 +1,11 @@
+Classify a single request. APP stands for an installed app. Output one uppercase letter.
+A launch APP on the phone. B show phone mirror. C hide phone mirror. X everything else including desktop, web, negation, questions, explanations, history, searches or multiple steps.
+open APP → A
+open APP on my phone → A
+launch APP on my iPhone → A
+open APP on the Mac → X
+show my phone → B
+close the mirror → C
+do not launch APP → X
+open APP and search → X
+how do I open APP → X

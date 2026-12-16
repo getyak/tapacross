@@ -19,7 +19,7 @@ import SwiftUI
               if book.tab == 2 && !book.edited {
                 book.select(latest)
               } else {
-                book.message = "新内容已收到，打开笔记查看"
+                book.message = "New content received. Open Notes to view it."
               }
             }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }

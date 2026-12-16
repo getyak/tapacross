@@ -1,33 +1,21 @@
-# TapAcross · 搭手 0.5.2
+# Live agent, version 0.5.2
 
-[从源码安装](../README.md#run-on-macos)后，打开 `Sidehand.app`。搭手沿用了这个文件名和原来的设置目录。用文字也可以操作，只有语音输入需要麦克风。
+This note records the transition from a local command vocabulary to a conversation with tools. For current installation and cloud audio settings see the [README](../README.md).
 
-按 ⌃⌥空格调出搭手，点一次麦克风，等它显示「正在听」。先说「去我的手机看一下」。如果手机刚好停在时钟，接着问「底下能切到哪几个地方？」再说「那就换成秒表，先别开始计时」。后两句都可以省掉「手机」。
+Control–Option–Space revealed the input bar. The microphone started continuous listening. A request to show the iPhone could be followed by “Which tabs are at the bottom?” and “Switch to Stopwatch without starting it.” The planner received recent turns and the foreground app on each device. The phone supplied the actual tab labels. The planner could answer, request a read or schedule independent actions. Rust validated tool arguments.
 
-点黑色停止键可以中断回复、关闭麦克风和收起镜像。已经发出的点击可能生效。想看完整文字，点菜单栏的「查看最近回复」。选「新对话」会清空当前会话，独立浏览器保留自己的登录状态。
+Stop closed the microphone and mirror and interrupted pending work. A dispatched tap could still land. The menu exposed the latest response and a new conversation action. Resetting conversation state left the isolated browser session intact.
 
-## 它怎么知道你说的是哪块屏幕
+## Surfaces and data flow
 
-上一版能把「去我的手机看一下」转成文字，但在本地口令表里找不到对应动作。这版把原话、前几轮对话和两台设备的前台应用交给 ChatGPT。模型可以直接回答，也能自己决定先读界面、点控件，还是在两台设备上同时操作。Rust 只解析工具参数。比如「底下」指的是手机时钟的底栏，四个标签的名称要从此刻的手机界面读取。
+The Mac adapter used Accessibility. From 0.4.1 it could read the active browser tab's title, body and links while skipping form values. The isolated Chrome session had different tabs. The USB phone used WebDriverAgent and local OCR. Its mirror was view-only. In this historical configuration raw microphone audio and frames stayed local. Confirmed text, application names and tool results could reach the remote model. Nearby speech could trigger actions.
 
-Mac 通过辅助功能读取控件，iPhone 通过 USB 和 WebDriverAgent 操作。镜像只供查看，不能在画面里直接点。从 0.4.1 开始，问「这个网页写了什么」时，搭手可以通过 Mac 辅助功能读取当前标签页的标题、正文和链接。网页表单的输入值会跳过。独立 Chrome 窗口有自己的标签页和登录状态。没有提供控件名称的自绘页面仍可能操作不了。
+The YouTube adapter used the existing browser and public captions via yt-dlp. It checked video identity before and after fetching subtitles. A timestamped summary opened in the reader. Browsing comments required the foreground browser. On a phone, verify the feed transition, inspect the visible comment and review the draft recipient before any public action. Ambiguous labels and overlays can prevent reliable targeting.
 
-麦克风原音和镜像留在本机。确认后的文字、前台应用名和工具返回的页面文字会交给模型。麦克风开启后，附近其他人说的话也可能被当成指令。涉及隐私时请关掉语音和镜像。
+## Traces
 
-## 试试视频和评论
+A version 0.5.1 synthetic phone swipe took 104 ms to transcribe. The first tool request arrived around 6.1 s, the gesture took 587 ms and the turn took 12.6 s. Model and network waits dominated this example.
 
-在 Mac 上打开 YouTube，选好视频后说「用英文字幕总结这一条，给我三个时间点」。搭手需要本机安装 `yt-dlp`。字幕读取前后会核对视频，摘要显示在屏幕右侧。要翻评论时，把浏览器留在前台。
+In version 0.4 a paced synthetic utterance asked for the phone mirror. A warm ChatGPT session requested the window at 2.43 s and completed at 3.82 s after the last syllable. The 1.51 s tool decision and 130 ms phone read are included. The first rendered frame was not timed. Neither test used a physical microphone. A content-free greeting warmed the session. Priority service can consume additional quota.
 
-在已连接的 iPhone 上，可以试「打开 TikTok」「下一个视频」「打开评论区，读一条给我」。动态页面会用 Mac 本机的文字识别来定位控件。遇到同名按钮、遮挡或识别错误时，先查看镜像，尤其要核对公开回复的对象和草稿。
-
-## 速度怎么量
-
-一次合成语音测试中，「手机上刷下一个视频」的本地转写用了 104 毫秒。模型在约 6.1 秒后发出工具调用，手机手势用了 587 毫秒，整轮回复用了 12.6 秒。这个样本来自 0.5.1 的真机测试，没有经过实体麦克风。模型和网络等待会影响总耗时。
-
-## 0.4 版镜像测试记录
-
-把系统合成的「去我的手机看一下」按原速送入原生语音模块，连接真实的 iPhone 和已预热的 ChatGPT 会话。这次从最后一个音节算起，2.43 秒触发展开镜像，3.82 秒收到完整回复。计时到窗口开始展开为止，第一帧画面还要等多久没单独测。测试没有经过实体麦克风，环境噪声对识别的影响还需要另测。
-
-这次模型选工具用了 1.51 秒，手机返回页面又用了 0.13 秒。两段计时都包含在上面的总耗时内。首次连接可能更慢。服务启动后先用一句不带屏幕内容的问候预热，后续沿用同一会话。模型走当前 Codex 的 ChatGPT 登录，优先速度模式可能消耗更多额度。
-
-[Freefall](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/src/freefall/live/agent.py#L392-L411) 的做法适合连续对话。每次工具调用有自己的编号，回执可以跟原来的请求配对。你一停顿，搭手就开始在本地转写。短暂停顿后接着说，前半句会先撤回。连续语音超过单次识别窗口时会分段，整句话说完再提交。按住 ⌥ 点麦克风进入的手动单句模式仍有约 16 秒的录音上限。
+[Freefall's tool loop](https://github.com/walidboulanouar/freefall/blob/e369e3ecf6733df6e6de389d2050f487c8f361cf/src/freefall/live/agent.py#L392-L411) illustrates matching requests to receipts by ID. Resuming speech cancels provisional recognition. Long turns span multiple recognition windows before commit. The manual single-utterance option retained a separate recording limit of approximately 16 seconds.

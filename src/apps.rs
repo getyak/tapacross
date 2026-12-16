@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(PartialEq, Eq)]
-struct Stamp([Option<(SystemTime, u64)>; 3]);
+struct Stamp([Option<(SystemTime, u64)>; 4]);
 
 fn stamp(phone: &Phone) -> Stamp {
     fn file(path: &Path) -> Option<(SystemTime, u64)> {
@@ -17,6 +17,8 @@ fn stamp(phone: &Phone) -> Stamp {
         Some((m.modified().ok()?, m.len()))
     }
     Stamp([
+        std::env::var_os("HOME")
+            .and_then(|h| file(&Path::new(&h).join(".config/sidehand/localized.json"))),
         file(&phone.dir.join("config.json")),
         file(&phone.dir.join("apps-installed-cache.json")),
         std::env::var_os("HOME")
@@ -67,16 +69,6 @@ fn merge(items: &mut Vec<Profile>, installed: Vec<Profile>) {
         }
     }
 }
-pub fn aliases(bundle: &str) -> &'static [&'static str] {
-    match bundle {
-        "com.ss.iphone.ugc.Aweme" => &["抖音", "Douyin"],
-        "com.zhiliaoapp.musically" => &["TikTok"],
-        "com.xingin.discover" => &["小红书", "小紅書", "Xiaohongshu", "rednote"],
-        "com.apple.mobilesafari" => &["浏览器", "Safari"],
-        "com.getyak.tapacross.pocket" => &["搭手", "Sidehand", "TapAcross"],
-        _ => &[],
-    }
-}
 fn key(s: &str) -> String {
     s.to_lowercase()
         .chars()
@@ -88,7 +80,7 @@ pub fn lookup(items: &[Profile], name: &str) -> Result<usize> {
     let normalized = key(name);
     ensure!(
         !normalized.is_empty(),
-        "缺少 iPhone 应用名，请在 app 传入名称或 bundle ID"
+        "Missing iPhone app name. Use app for a name or bundle ID"
     );
     if let Some(i) = items
         .iter()
@@ -101,11 +93,11 @@ pub fn lookup(items: &[Profile], name: &str) -> Result<usize> {
         .enumerate()
         .filter(|(_, p)| p.names.iter().any(|n| key(n) == normalized));
     let (i, _) = matched.next().with_context(|| {
-        format!("手机应用清单未匹配「{name}」，请用 apps 返回的名称或 bundle ID")
+        format!("No installed iPhone app matches {name}. Use apps to get a name or bundle ID")
     })?;
     ensure!(
         matched.next().is_none(),
-        "多个应用同名「{name}」，请用 apps 返回的 bundle ID"
+        "Multiple apps match {name}. Use apps to retrieve a bundle ID"
     );
     Ok(i)
 }
@@ -122,11 +114,11 @@ pub fn open(items: &[Profile], call: &Value) -> Result<usize> {
         let i = lookup(items, name)?;
         ensure!(
             target.is_none_or(|prev| prev == i),
-            "应用参数指向不同目标，未打开任何应用"
+            "Conflicting targets. No app opened."
         );
         target = Some(i)
     }
-    target.context("缺少应用名，请传 app，例如 {\"op\":\"open\",\"app\":\"时钟\"}")
+    target.context("Missing app name. Provide app, for example {\"op\":\"open\",\"app\":\"Clock\"}")
 }
 
 #[cfg(test)]
@@ -134,8 +126,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     fn app(id: &str, name: &str) -> Profile {
-        let mut names = vec![name.into()];
-        names.extend(aliases(id).iter().map(|s| s.to_string()));
+        let names = vec![name.into()];
         Profile {
             bundle: id.into(),
             names,
@@ -144,11 +135,13 @@ mod tests {
     }
     #[test]
     fn open_supports_both_schemas_and_localized_names() {
-        let list = [
+        let mut list = [
             app("com.ss.iphone.ugc.Aweme", "抖音"),
             app("com.zhiliaoapp.musically", "TikTok"),
             app("com.xingin.discover", "rednote"),
         ];
+        list[0].names.push("Douyin".into());
+        list[2].names.push("小红书".into());
         for call in [
             json!({"app":"抖音"}),
             json!({"arg":"Douyin"}),
@@ -165,7 +158,7 @@ mod tests {
             open(&list, &json!({}))
                 .unwrap_err()
                 .to_string()
-                .contains("缺少")
+                .contains("Missing")
         );
         assert!(lookup(&list, "抖音极速版").is_err());
     }
@@ -173,10 +166,10 @@ mod tests {
     fn same_name_needs_identifier_and_builtins_keep_tabs() {
         let mut items = vec![app("example.one", "Reader"), app("example.two", "Reader")];
         items[0].tabs = vec![vec!["A".into()]];
-        merge(&mut items, vec![app("example.one", "阅读")]);
+        merge(&mut items, vec![app("example.one", "Read")]);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].tabs.len(), 1);
-        assert_eq!(lookup(&items, "阅读").unwrap(), 0);
+        assert_eq!(lookup(&items, "Read").unwrap(), 0);
         assert!(lookup(&items, "Reader").is_err());
         assert_eq!(lookup(&items, "example.two").unwrap(), 1);
     }

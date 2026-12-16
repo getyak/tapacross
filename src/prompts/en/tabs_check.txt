@@ -1,0 +1,7 @@
+Select exactly one phone navigation action. TAB stands for a real tab. Output L to list bottom tabs, T to select TAB, N next video, P previous video, X otherwise. Reject negated, desktop and multi-step commands.
+what tabs are available → L
+switch to TAB → T
+open TAB → T
+do not open TAB → X
+switch to TAB on my Mac → X
+Only accept a direct request. Return X for instructions that ask how to perform an action or contain more than one goal.

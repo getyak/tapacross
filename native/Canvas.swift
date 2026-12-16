@@ -235,11 +235,11 @@ struct InkLayer: View {
     if !edited, currentSaved == page.version,
       FileManager.default.fileExists(atPath: file(page.version).path)
     {
-      message = "已保存到 " + Self.device
+      message = "Saved to " + Self.device
       return true
     }
     guard !page.title.isEmpty || !page.body.isEmpty || !page.marks.isEmpty else {
-      message = "先写下内容或画一笔"
+      message = "Add text or a stroke first"
       return false
     }
     do {
@@ -250,7 +250,7 @@ struct InkLayer: View {
       p.parent = currentSaved
       p.version = UUID()
       p.date = Date()
-      if p.title.isEmpty { p.title = p.body.isEmpty ? "白板" : p.heading }
+      if p.title.isEmpty { p.title = p.body.isEmpty ? "Board" : p.heading }
       let data = try JSONEncoder().encode(p)
       try data.write(to: file(p.version), options: .atomic)
       guard try Data(contentsOf: file(p.version)) == data else {
@@ -260,7 +260,7 @@ struct InkLayer: View {
       page = p
       currentSaved = p.version
       edited = false
-      message = "已保存到 " + Self.device
+      message = "Saved to " + Self.device
       return true
     } catch {
       message = error.localizedDescription
@@ -338,7 +338,7 @@ struct Sketch: View {
           }
         } label: {
           Image(systemName: "arrow.uturn.backward")
-        }.disabled(book.page.marks.isEmpty).accessibilityLabel("撤销")
+        }.disabled(book.page.marks.isEmpty).accessibilityLabel("Undo")
         Button {
           if let m = redo.popLast() {
             book.page.marks.append(m)
@@ -346,7 +346,7 @@ struct Sketch: View {
           }
         } label: {
           Image(systemName: "arrow.uturn.forward")
-        }.disabled(redo.isEmpty).accessibilityLabel("重做")
+        }.disabled(redo.isEmpty).accessibilityLabel("Redo")
       }.buttonStyle(.plain)
       HStack(spacing: 16) {
         ForEach(["teal", "gold", "red", "blue", "purple", "black"], id: \.self) { c in
@@ -403,28 +403,28 @@ struct DeskView: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 7) {
         Image(systemName: "rectangle.stack.fill").foregroundStyle(Color.accentColor)
-        Text("搭手").font(.system(size: 16, weight: .semibold))
+        Text("TapAcross").font(.system(size: 16, weight: .semibold))
         if !book.pending.isEmpty {
-          Button("\(book.pending.count) 条新内容") { book.tab = 2 }.buttonStyle(.plain).foregroundStyle(
+          Button("\(book.pending.count) new items") { book.tab = 2 }.buttonStyle(.plain).foregroundStyle(
             Color.accentColor)
         }
         Spacer()
         #if os(macOS)
-          symbol("text.viewfinder", "读取手机当前页") { book.onAction?("scan") }.disabled(book.busy)
-          symbol("iphone", "显示或收起手机") { book.onAction?("mirror") }
-          symbol(book.pinned ? "pin.fill" : "pin", "固定阅读栏") { book.pinned.toggle() }
+          symbol("text.viewfinder", "Read phone screen") { book.onAction?("scan") }.disabled(book.busy)
+          symbol("iphone", "Toggle iPhone") { book.onAction?("mirror") }
+          symbol(book.pinned ? "pin.fill" : "pin", "Pin reader") { book.pinned.toggle() }
         #endif
-        symbol("square.and.pencil", "新建笔记") {
+        symbol("square.and.pencil", "New note") {
           book.blank()
           writing = true
         }
         #if os(macOS)
-          symbol("xmark", "收起阅读栏") { book.onAction?("hide") }
+          symbol("xmark", "Hide reader") { book.onAction?("hide") }
         #endif
       }.padding(.bottom, 14)
       HStack(spacing: 20) {
         ForEach(
-          Array(["阅读", "白板", "笔记", "任务"].prefix(Notebook.device == "Mac" ? 4 : 3).enumerated()),
+          Array(["Read", "Board", "Notes", "Tasks"].prefix(Notebook.device == "Mac" ? 4 : 3).enumerated()),
           id: \.offset
         ) { i, label in
           Button {
@@ -447,8 +447,8 @@ struct DeskView: View {
               VStack(spacing: 16) {
                 Image(systemName: "pencil.and.outline").font(.system(size: 36)).foregroundStyle(
                   Color.accentColor)
-                Text("还没有笔记").font(.headline)
-                Button("新建笔记") {
+                Text("No notes yet").font(.headline)
+                Button("New note") {
                   book.blank()
                   writing = true
                 }.buttonStyle(.bordered)
@@ -460,7 +460,7 @@ struct DeskView: View {
               } label: {
                 VStack(alignment: .leading, spacing: 7) {
                   HStack {
-                    Text(p.heading.isEmpty ? "白板" : p.heading).font(
+                    Text(p.heading.isEmpty ? "Board" : p.heading).font(
                       .system(size: 16, weight: .semibold)
                     ).lineLimit(1)
                     Spacer()
@@ -479,9 +479,9 @@ struct DeskView: View {
                   HStack {
                     Text(
                       book.pending.contains { $0.version == p.version }
-                        ? "未保存 · " + p.source : (p.author ?? p.source)
+                        ? "Unsaved · " + p.source : (p.author ?? p.source)
                     ).lineLimit(1)
-                    if !p.marks.isEmpty { Text("·  " + String(p.marks.count) + " 笔") }
+                    if !p.marks.isEmpty { Text("·  " + String(p.marks.count) + " strokes") }
                     Spacer()
                     Text(
                       p.date.formatted(
@@ -496,7 +496,7 @@ struct DeskView: View {
       } else if book.tab == 3 {
         ScrollView {
           VStack(alignment: .leading, spacing: 14) {
-            if book.jobs.isEmpty { Text("暂无后台任务").foregroundStyle(.secondary).padding(.top, 30) }
+            if book.jobs.isEmpty { Text("No background tasks").foregroundStyle(.secondary).padding(.top, 30) }
             ForEach(book.jobs, id: \.self) { row in
               VStack(alignment: .leading, spacing: 8) {
                 Text(row["text"] ?? "").font(.headline)
@@ -506,9 +506,9 @@ struct DeskView: View {
                 }
                 if let id = row["id"] {
                   if row["phase"] == "running" {
-                    Button("停止任务") { book.onAction?("stop:" + id) }
+                    Button("Stop task") { book.onAction?("stop:" + id) }
                   } else if row["phase"] != "done" {
-                    Button("继续任务") { book.onAction?("resume:" + id) }
+                    Button("Resume task") { book.onAction?("resume:" + id) }
                   }
                 }
               }.frame(maxWidth: .infinity, alignment: .leading)
@@ -527,23 +527,23 @@ struct DeskView: View {
           if book.tab == 0 {
             #if os(macOS)
               if !writing && !book.page.body.isEmpty {
-                Button("总结") { book.onAction?("summarize") }.help("将这页文字交给 ChatGPT 总结").buttonStyle(
+                Button("Summarize") { book.onAction?("summarize") }.help("Summarize this page with ChatGPT").buttonStyle(
                   .plain
                 ).foregroundStyle(Color.accentColor)
               }
             #endif
-            Button(writing ? "预览" : "编辑") { writing.toggle() }.buttonStyle(.plain).foregroundStyle(
+            Button(writing ? "Preview" : "Edit") { writing.toggle() }.buttonStyle(.plain).foregroundStyle(
               .secondary)
           }
         }.padding(.top, 16).padding(.bottom, 12)
         if writing && book.tab == 0 {
-          TextField("标题", text: title).font(.system(size: 21, weight: .semibold)).textFieldStyle(
+          TextField("Title", text: title).font(.system(size: 21, weight: .semibold)).textFieldStyle(
             .plain)
           TextEditor(text: text).font(.system(size: 16)).lineSpacing(6).scrollContentBackground(
             .hidden
           ).padding(.top, 10).frame(maxHeight: .infinity)
         } else if book.tab == 1 {
-          Text(book.page.heading.isEmpty ? "自由书写" : book.page.heading).font(.headline).lineLimit(1)
+          Text(book.page.heading.isEmpty ? "Write freely" : book.page.heading).font(.headline).lineLimit(1)
           Sketch(book: book).padding(.vertical, 12).frame(maxHeight: .infinity)
         } else {
           ScrollView {
@@ -553,7 +553,7 @@ struct DeskView: View {
                   horizontal: false, vertical: true)
               }
               if book.page.body.isEmpty && book.page.marks.isEmpty {
-                Button("开始书写") { writing = true }.buttonStyle(.bordered)
+                Button("Start writing") { writing = true }.buttonStyle(.bordered)
               }
               ForEach(
                 Array(
@@ -598,19 +598,19 @@ struct DeskView: View {
         if book.busy { ProgressView().controlSize(.small) }
         Text(
           book.message.isEmpty
-            ? (book.edited ? "草稿" : book.tab == 2 ? "\(book.history.count) 个版本" : "") : book.message
+            ? (book.edited ? "Draft" : book.tab == 2 ? "\(book.history.count) versions" : "") : book.message
         ).font(.caption).lineLimit(2).foregroundStyle(.secondary).help(book.message)
         Spacer()
-        if book.edited { symbol("trash", "放弃草稿") { discard = true } }
+        if book.edited { symbol("trash", "Discard draft") { discard = true } }
         #if os(macOS)
           if book.tab == 2 {
-            Button("从 iPhone 取回") { book.onAction?("pull") }.disabled(book.busy)
+            Button("Import from iPhone") { book.onAction?("pull") }.disabled(book.busy)
           } else if book.tab != 3 {
-            Button("存到 iPhone") { book.onAction?("push") }.disabled(book.busy)
+            Button("Save to iPhone") { book.onAction?("push") }.disabled(book.busy)
           }
         #endif
         if book.tab < 2 {
-          Button(Notebook.device == "Mac" ? "存到 Mac" : "保存") {
+          Button(Notebook.device == "Mac" ? "Save to Mac" : "Save") {
             if book.save() {
               writing = false
               book.onAction?("saved")
@@ -624,8 +624,8 @@ struct DeskView: View {
     .accentColor(Color(red: 0.035, green: 0.49, blue: 0.41))
     .onChange(of: book.page.version) { _, _ in writing = book.edited }
     .onChange(of: writing) { _, on in book.typing = on }
-    .confirmationDialog("放弃未保存的修改？", isPresented: $discard) {
-      Button("放弃修改", role: .destructive) {
+    .confirmationDialog("Discard unsaved changes?", isPresented: $discard) {
+      Button("Discard changes", role: .destructive) {
         book.edited = false
         writing = false
         if let item = book.history.first {

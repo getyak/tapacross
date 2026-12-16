@@ -1,10 +1,36 @@
 {
   "bundle": "com.apple.mobiletimer",
-  "names": ["时钟", "時鐘", "clock"],
+  "names": [
+    "Clock",
+    "时钟",
+    "時鐘"
+  ],
   "tabs": [
-    ["世界时钟", "世界時鐘", "World Clock", "世界时间", "世界時間"],
-    ["闹钟", "鬧鐘", "Alarms", "Alarm"],
-    ["秒表", "碼錶", "秒錶", "Stopwatch"],
-    ["计时器", "計時器", "倒计时", "Timers", "Timer"]
+    [
+      "World Clock",
+      "世界时钟",
+      "世界時鐘",
+      "世界时间",
+      "世界時間"
+    ],
+    [
+      "Alarms",
+      "Alarm",
+      "闹钟",
+      "鬧鐘"
+    ],
+    [
+      "Stopwatch",
+      "秒表",
+      "碼錶",
+      "秒錶"
+    ],
+    [
+      "Timers",
+      "Timer",
+      "计时器",
+      "計時器",
+      "倒计时"
+    ]
   ]
 }

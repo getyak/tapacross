@@ -76,7 +76,7 @@ extension Desktop {
   static func youtube(_ args: [String: String]) -> [String: Any] {
     let op = args["op"] ?? ""
     let arg = args["arg"] ?? ""
-    guard AXIsProcessTrusted() else { return ["error": "请在辅助功能中允许搭手"] }
+    guard AXIsProcessTrusted() else { return ["error": "Allow TapAcross in Accessibility"] }
     if op == "open" || op == "search" {
       let ws = NSWorkspace.shared
       let front = ws.frontmostApplication?.bundleIdentifier ?? ""
@@ -88,11 +88,11 @@ extension Desktop {
           !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
         } ?? names[0]
       guard let exe = ws.urlForApplication(withBundleIdentifier: bundle) else {
-        return ["error": "未找到浏览器"]
+        return ["error": "Browser not found"]
       }
       var dest = URLComponents(string: "https://www.youtube.com/")!
       if op == "search" {
-        guard !arg.isEmpty else { return ["error": "缺少搜索词"] }
+        guard !arg.isEmpty else { return ["error": "Missing search term"] }
         dest.path = "/results"
         dest.queryItems = [URLQueryItem(name: "search_query", value: arg)]
       }
@@ -121,36 +121,36 @@ extension Desktop {
           } == true
       }
       return [
-        "target": ok && !failed ? "YouTube" : "请核对浏览器，勿重复打开", "verified": ok && !failed,
+        "target": ok && !failed ? "YouTube" : "Check the browser before opening again", "verified": ok && !failed,
         "reusedBrowser": reuse, "browser": bundle,
       ]
     }
     guard
       let (area, url, app) = currentVideoPage(allowBackground: op == "current" || op == "captions")
-    else { return ["error": "未找到唯一的当前 YouTube 页面。请用户切回视频，勿读取其他窗口、切换标签或重复打开。"] }
+    else { return ["error": "Cannot identify a unique active YouTube page. Return to the video without inspecting or changing other tabs."] }
     let title = attribute(area, kAXTitleAttribute) as? String ?? "YouTube"
     let same = {
       currentVideoPage().map { CFEqual($0.0, area) && $0.1 == url && $0.2 == app } ?? false
     }
     if op == "captions" || op == "current" {
-      guard let id = videoID(url) else { return ["error": "当前没有打开视频"] }
+      guard let id = videoID(url) else { return ["error": "No video is open"] }
       return ["target": title, "id": id, "verified": true]
     }
     if op == "comments" {
-      guard let id = videoID(url) else { return ["error": "请先进入视频页"] }
+      guard let id = videoID(url) else { return ["error": "Open a video first"] }
       let anchors = visibleAnchors(area)
-      guard same() else { return ["error": "前台页面已变化，未翻页"] }
+      guard same() else { return ["error": "Page changed. No scroll performed."] }
       let moved = navigate("pageDown")
       let scrolled =
         anchors.contains { pair in position(pair.0).map { pair.1 - $0 > 22 } ?? false }
         || moved["verified"] as? Bool == true
-      guard same() else { return ["error": "页面已变化"] }
+      guard same() else { return ["error": "Page changed"] }
       let snap = page(area, bundle: app.bundleIdentifier ?? "", current: same)
       guard let text = snap["text"] as? String else { return snap }
       return [
         "target": title, "id": id, "verified": true, "scrollConfirmed": scrolled,
-        "scrollStatus": scrolled ? "已翻页" : "已读取当前页面，翻页未确认，请勿宣称已翻页",
-        "text": text, "note": "区分页面中的评论、视频描述和相关推荐，只引用实际读到的评论。",
+        "scrollStatus": scrolled ? "Scrolled" : "Page read. Scroll unconfirmed. Do not report a successful scroll.",
+        "text": text, "note": "Separate comments from the description and recommendations. Cite only visible content.",
       ]
     }
     let deadline = ProcessInfo.processInfo.systemUptime + 4
@@ -159,7 +159,7 @@ extension Desktop {
       var seen = Set<AXUIElement>()
       var list = [[String: String]]()
       var ids = Set<String>()
-      var selected: AXUIElement?
+      var selected = false
       while let item = todo.popLast() {
         if !seen.insert(item).inserted { continue }
         let role = attribute(item, kAXRoleAttribute) as? String
@@ -172,8 +172,8 @@ extension Desktop {
               attribute(item, $0) as? String
             }
             .first { !$0.isEmpty } ?? ""
-          if op == "watch" && id == arg {
-            selected = item
+          if op == "watch" && id == arg && !label.isEmpty {
+            selected = true
             break
           }
           if !label.isEmpty && ids.insert(id).inserted { list.append(["title": label, "id": id]) }
@@ -181,19 +181,34 @@ extension Desktop {
           todo.append(contentsOf: children.reversed())
         }
       }
-      guard same() else { return ["error": "前台标签页已变更"] }
-      if list.isEmpty && selected == nil && ProcessInfo.processInfo.systemUptime < deadline {
+      guard same() else { return ["error": "Active tab changed"] }
+      if list.isEmpty && !selected && ProcessInfo.processInfo.systemUptime < deadline {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-        guard same() else { return ["error": "前台标签页已变更"] }
+        guard same() else { return ["error": "Active tab changed"] }
         continue
       }
       if op == "videos" { return ["target": title, "videos": list, "verified": !list.isEmpty] }
-      guard op == "watch", let selected else { return ["error": "没有找到对应视频链接，请重新读取列表"] }
-      guard AXUIElementPerformAction(selected, kAXPressAction as CFString) == .success else {
-        return ["error": "点击未确认，请核对当前页面"]
+      guard op == "watch", selected, let exe = app.bundleURL,
+        arg.range(of: #"^[a-zA-Z0-9_-]{11}$"#, options: .regularExpression) != nil,
+        let destination = URL(string: "https://www.youtube.com/watch?v=\(arg)")
+      else { return ["error": "Video link not found. Refresh the list."] }
+      // Chromium can acknowledge AXPress on a thumbnail without navigating.
+      // Resolve the named link once and route it to the same running browser.
+      let config = NSWorkspace.OpenConfiguration()
+      config.createsNewApplicationInstance = false
+      var failed = false
+      NSWorkspace.shared.open([destination], withApplicationAt: exe, configuration: config) { _, error in
+        failed = error != nil
       }
-      let ok = wait(seconds: 7) { currentVideoPage().flatMap { videoID($0.1) } == arg }
-      return ["target": ok ? "已进入所选视频" : "已点击，页面待核对", "id": arg, "verified": ok]
+      let ok = wait(seconds: 7) {
+        if failed { return true }
+        guard let (_, next, browser) = currentVideoPage() else { return false }
+        return browser.processIdentifier == app.processIdentifier && videoID(next) == arg
+      } && !failed
+      return [
+        "target": ok ? "Selected video opened" : "Navigation unconfirmed. Check the page.",
+        "id": arg, "verified": ok,
+      ]
     } while true
   }
 }

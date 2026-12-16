@@ -12,7 +12,10 @@ impl Drop for Temp {
 fn transcript(raw: &[u8]) -> Result<String> {
     let json: Value = serde_json::from_slice(raw)?;
     let mut lines = String::new();
-    for e in json["events"].as_array().context("字幕格式不支持")? {
+    for e in json["events"]
+        .as_array()
+        .context("Unsupported caption format")?
+    {
         let Some(segs) = e["segs"].as_array() else {
             continue;
         };
@@ -23,23 +26,60 @@ fn transcript(raw: &[u8]) -> Result<String> {
             lines.push_str(&format!("{}:{:02} {}\n", t / 60, t % 60, text));
         }
     }
-    ensure!(!lines.is_empty(), "字幕为空");
+    ensure!(!lines.is_empty(), "Empty captions");
     Ok(lines)
 }
+// Request exact and regional human-language tags in one pass. Exclude
+// auto-translated tracks such as en-fr and en-en-US.
+fn track_selector(lang: &str) -> String {
+    if lang.contains('-') {
+        return lang.to_owned();
+    }
+    format!("{lang},{lang}-[A-Z]{{2}}")
+}
+
+fn caption_file(dir: &std::path::Path, lang: &str) -> Result<PathBuf> {
+    let exact = dir.join(format!("captions.{lang}.json3"));
+    if exact.is_file() || lang.contains('-') {
+        return Ok(exact);
+    }
+    let prefix = format!("captions.{lang}-");
+    let mut tracks = Vec::new();
+    for item in std::fs::read_dir(dir)? {
+        let file = item?;
+        let name = file.file_name();
+        let Some(region) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(&prefix))
+            .and_then(|s| s.strip_suffix(".json3"))
+        else {
+            continue;
+        };
+        if region.len() == 2
+            && region.bytes().all(|b| b.is_ascii_uppercase())
+            && file.file_type()?.is_file()
+        {
+            tracks.push(file.path());
+        }
+    }
+    tracks.sort();
+    Ok(tracks.into_iter().next().unwrap_or(exact))
+}
+
 pub async fn captions(id: &str, language: &str) -> Result<String> {
     ensure!(
         id.len() == 11
             && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
-        "无效视频 ID"
+        "Invalid video ID"
     );
     ensure!(
         !language.is_empty()
             && language
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-        "无效字幕语言"
+        "Invalid subtitle language"
     );
     let mut root = std::env::temp_dir();
     root.push(format!(
@@ -67,7 +107,7 @@ pub async fn captions(id: &str, language: &str) -> Result<String> {
             "--write-subs",
             "--write-auto-subs",
             "--sub-langs",
-            language,
+            &track_selector(language),
             "--sub-format",
             "json3",
             "--socket-timeout",
@@ -84,11 +124,11 @@ pub async fn captions(id: &str, language: &str) -> Result<String> {
         .kill_on_drop(true)
         .status()
         .await
-        .context("需要安装 yt-dlp")?;
-    let path = dir.0.join(format!("captions.{language}.json3"));
+        .context("Install yt-dlp")?;
+    let path = caption_file(&dir.0, language)?;
     ensure!(
         ok.success() && path.is_file(),
-        "未取得 {language} 字幕。可换语言，不能只根据标题总结视频"
+        "Could not obtain {language} captions. Try another language. Never summarize from the title alone."
     );
     transcript(&std::fs::read(path)?)
 }
@@ -99,7 +139,7 @@ impl crate::engine::Engine {
         let cmd = format!("ax {}", serde_json::to_string(&a)?);
         let mut r = self.desktop.run(&cmd).await?;
         if a["op"] == "captions" {
-            let id = r["id"].as_str().context("不是视频页")?.to_owned();
+            let id = r["id"].as_str().context("No video page")?.to_owned();
             let lang = a["arg"].as_str().filter(|v| !v.is_empty()).unwrap_or("en");
             let mut cache = self.subtitles.lock().await;
             let hit = cache.as_ref().filter(|(v, l, _)| v == &id && l == lang);
@@ -112,7 +152,7 @@ impl crate::engine::Engine {
                 .desktop
                 .run(r#"ax {"surface":"youtube","op":"current"}"#)
                 .await?;
-            ensure!(now["id"] == id, "视频已切换，本次摘要已取消");
+            ensure!(now["id"] == id, "Video changed. Summary cancelled.");
             r["target"] = now["target"].clone();
             *cache = Some((id, lang.to_string(), body.clone()));
             r["transcript"] = Value::String(body);
@@ -122,6 +162,25 @@ impl crate::engine::Engine {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn regional_subtitles_match_base_language_only() {
+        let tmp = super::Temp(
+            std::env::temp_dir().join(format!("tapacross-captions-{}", std::process::id())),
+        );
+        std::fs::create_dir(&tmp.0).unwrap();
+        let add = |name: &str| std::fs::write(tmp.0.join(name), b"sample").unwrap();
+        let track = |lang| super::caption_file(&tmp.0, lang).unwrap();
+        add("captions.en-en-US.json3");
+        add("captions.en-fr.json3");
+        assert!(!track("en").exists());
+        add("captions.en-US.json3");
+        assert!(track("en").ends_with("captions.en-US.json3"));
+        assert!(!track("en-GB").exists());
+        add("captions.en.json3");
+        assert!(track("en").ends_with("captions.en.json3"));
+        assert_eq!(super::track_selector("en"), "en,en-[A-Z]{2}");
+        assert_eq!(super::track_selector("en-GB"), "en-GB");
+    }
     #[test]
     fn reads_timed_captions() {
         assert_eq!(

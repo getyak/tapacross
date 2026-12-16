@@ -1,0 +1,15 @@
+Which single action did the user explicitly request? Output one letter. APP is a placeholder.
+A open APP itself on iPhone
+B display phone mirror
+C close phone mirror
+F phone home screen
+G identify the foreground phone app
+X none, ambiguous, negative, compound, computer or website action
+open APP on my iPhone → A
+open APP → A
+open APP on my computer → X
+show my iPhone → B
+which app is open on my phone → G
+go home on my phone → F
+don't open APP → X
+open APP then search → X

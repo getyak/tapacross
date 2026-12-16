@@ -13,7 +13,7 @@ function id(p) {
 }
 function address(value) {
   const url = new URL(value)
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw Error('仅支持普通网页地址')
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw Error('Only HTTP and HTTPS URLs are supported')
   return url.href
 }
 async function run({op, arg, role, text}) {
@@ -31,19 +31,19 @@ async function run({op, arg, role, text}) {
   let verified=true
   if(op==='tabs'){
     const tabs=await Promise.all(context.pages().map(async t=>[id(t),await t.title()]))
-    return {target:'浏览器标签页',verified,tabs,current:id(p)}
+    return {target:'Browser tab',verified,tabs,current:id(p)}
   }
   switch (op) {
     case 'open':{
       const target=p.url()==='about:blank'?p:await context.newPage()
       const response=await target.goto(arg,{waitUntil:'domcontentloaded'})
       page=target
-      if(!response?.ok()) throw Error('页面返回 '+(response?.status()??'未知状态'))
+      if(!response?.ok()) throw Error('Page returned  '+(response?.status()??'Unknown status'))
       break
     }
     case 'switch':{
       const q=context.pages().find(t=>id(t)===String(arg))
-      if(!q) throw Error('标签页已关闭或不存在')
+      if(!q) throw Error('Tab closed or unavailable')
       await q.bringToFront();page=q
       break
     }
@@ -53,11 +53,11 @@ async function run({op, arg, role, text}) {
     }
     case 'fill':
     case 'click':{
-      if (!arg) throw Error('先读取控件名称')
+      if (!arg) throw Error('Read the control names first')
       const target=role?p.getByRole(role,{name:arg,exact:true}):p.getByText(arg,{exact:true})
-      if (await target.count()!==1) throw Error('找不到唯一可见控件，重新读取页面')
+      if (await target.count()!==1) throw Error('No unique visible control. Read the page again.')
       if(op==='fill'){
-        if (typeof text!=='string' || (await target.getAttribute('type'))==='password') throw Error('需要普通文本输入框')
+        if (typeof text!=='string' || (await target.getAttribute('type'))==='password') throw Error('A normal text field is required')
         await target.fill(text)
         verified=(await target.inputValue())===text
       }else{
@@ -75,10 +75,10 @@ async function run({op, arg, role, text}) {
       verified=await p.waitForFunction(last=>scrollY!==last,y,{timeout:900}).then(()=>true,()=>false)
       break
     }
-    default:throw Error('没有该浏览器操作')
+    default:throw Error('Unknown browser operation')
   }
   const title=await page.title()
-  return {target:title||'浏览器',verified,tab:id(page),note:verified?undefined:'操作已下发，读取页面核对结果，勿重复操作'}
+  return {target:title||'Browser',verified,tab:id(page),note:verified?undefined:'Action dispatched. Inspect the page before repeating.'}
 }
 async function serve(){
   for await(const line of readline.createInterface({input:process.stdin})){

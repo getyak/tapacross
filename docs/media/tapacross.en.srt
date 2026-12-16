@@ -1,0 +1,39 @@
+1
+00:00:03,240 --> 00:00:05,082
+Open YouTube on my Mac.
+
+2
+00:00:06,990 --> 00:00:12,556
+On my Mac, play the NASA video, What would it take to say we found life, on YouTube.
+
+3
+00:00:13,490 --> 00:00:16,845
+Play the first video in these YouTube results on my Mac.
+
+4
+00:00:19,490 --> 00:00:25,826
+On my Mac, summarize this YouTube video in three short points, with timestamps, in English.
+
+5
+00:00:35,490 --> 00:00:37,629
+Open TikTok on my iPhone.
+
+6
+00:00:39,990 --> 00:00:41,184
+Next video.
+
+7
+00:00:43,990 --> 00:00:45,385
+Open the comments.
+
+8
+00:00:48,240 --> 00:00:55,373
+Read the top TikTok comment on my phone. Write a playful English response in the Mac sidebar only. Do not send it.
+
+9
+00:00:58,740 --> 00:01:00,929
+Open Instagram on my iPhone.
+
+10
+00:01:02,990 --> 00:01:06,616
+Show my Instagram inbox. Don’t open any messages.

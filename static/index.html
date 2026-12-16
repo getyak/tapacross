@@ -1,23 +1,23 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>搭手 · Mac 与 iPhone</title><link rel="stylesheet" href="/style.css"></head>
+<html lang="en-US"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TapAcross · Mac and iPhone</title><link rel="stylesheet" href="/style.css"></head>
 <body>
-<header><b><i>⌁</i> 搭手</b><div><span id="dot"></span><span id="conn">预览已关闭</span></div><button id="stop">■　停止　<kbd>Esc</kbd></button></header>
+<header><b><i>⌁</i> TapAcross</b><div><span id="dot"></span><span id="conn">Preview closed</span></div><button id="stop">■ Stop <kbd>Esc</kbd></button></header>
 <main>
 <section class="stage">
-<div id="phone"><img id="screen" alt="已连接的 iPhone" hidden><div id="veil">iPhone<br><small>画面仅在本机预览</small></div></div>
-<button id="preview">显示手机画面</button>
+<div id="phone"><img id="screen" alt="Connected iPhone" hidden><div id="veil">iPhone<br><small>Local preview only</small></div></div>
+<button id="preview">Show iPhone</button>
 </section>
 <section class="work">
-<small>01　/　Mac · iPhone · Browser</small>
+<small>01 / Mac · iPhone · Browser</small>
 <div class="row title"><h1 id="app">iPhone</h1><div id="switcher"></div></div>
-<p id="intro">试试「去我的手机看一下」，然后接着问「底部有哪些选项？」</p>
-<div id="actions"></div><div id="desktop"><button>电脑打开计算器</button><button>电脑打开访达</button><button>电脑当前应用</button></div>
-<form id="form"><input id="query" type="text" autocomplete="off" placeholder="输入指令，例如「打开秒表」" aria-label="指令"><button type="submit">执行 ↵</button></form>
-<div class="sound"><button id="mic">●　开启语音</button><span id="level"></span><em id="voice">语音本地转写 · ChatGPT 理解</em></div>
-<div class="row"><small>02　/　执行回执</small><span id="status" role="status">等待指令</span></div>
-<div id="heard"></div><div class="metrics"><div>语音识别<strong id="asr">—</strong></div><div>首个工具<strong id="sent">—</strong></div><div>完整回复<strong id="end">—</strong></div></div>
+<p id="intro">Try “Show my phone” and then “Which tabs are available?”</p>
+<div id="actions"></div><div id="desktop"><button>Open Calculator on my Mac</button><button>Open Finder on my Mac</button><button>Which app is active?</button></div>
+<form id="form"><input id="query" type="text" autocomplete="off" placeholder="Try “Open Stopwatch”" aria-label="Command"><button type="submit">Run ↵</button></form>
+<div class="sound"><button id="mic">● Enable voice</button><span id="level"></span><em id="voice">Local speech recognition · ChatGPT Planning</em></div>
+<div class="row"><small>02 / Action receipt</small><span id="status" role="status">Waiting for a command</span></div>
+<div id="heard"></div><div class="metrics"><div>Speech recognition<strong id="asr">—</strong></div><div>First tool<strong id="sent">—</strong></div><div>Full response<strong id="end">—</strong></div></div>
 <ol id="log" aria-live="polite"></ol>
-<footer>单位 ms · 首个工具从提交模型起算，完整回复包含转写和工具执行。<br>指令和工具结果会传给 ChatGPT。已发出的操作可能完成。</footer>
+<footer>Unit ms · First tool starts at model submission. Full response includes transcription and execution.<br>Commands and results go to ChatGPT. Dispatched actions may still complete.</footer>
 </section>
 </main><script src="/app.js"></script>
 </body></html>

@@ -71,18 +71,18 @@ enum Desktop {
     return (item, y)
   }
   static func navigate(_ cmd: String) -> [String: Any] {
-    guard let app = NSWorkspace.shared.frontmostApplication else { return ["error": "没有前台应用"] }
+    guard let app = NSWorkspace.shared.frontmostApplication else { return ["error": "No active app"] }
     let browser = [
       "com.google.Chrome", "com.apple.Safari", "org.mozilla.firefox", "com.microsoft.edgemac",
       "com.brave.Browser", "company.thebrowser.Browser",
     ].contains(app.bundleIdentifier ?? "")
-    guard browser else { return ["error": "请先把浏览器切到前台"] }
+    guard browser else { return ["error": "Bring the browser to the front"] }
     guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
-      return ["error": "请在系统设置的辅助功能中允许搭手控制浏览器"]
+      return ["error": "Allow TapAcross in System Settings → Accessibility to control the browser"]
     }
-    guard let role = focus(app) else { return ["error": "未读到浏览器焦点，未操作"] }
+    guard let role = focus(app) else { return ["error": "Browser focus unavailable. No action taken."] }
     guard !["AXSecureTextField", "AXTextField", "AXTextArea", "AXComboBox"].contains(role) else {
-      return ["error": "请先退出输入框"]
+      return ["error": "Leave the text field first"]
     }
     let page = cmd.hasPrefix("page")
     let key: CGKeyCode = page ? (cmd == "pageDown" ? 121 : 116) : 48
@@ -93,7 +93,7 @@ enum Desktop {
     guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
       let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false),
       NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
-    else { return ["error": "前台已改变，未操作"] }
+    else { return ["error": "Focus changed. No action taken."] }
     down.flags = mods
     up.flags = mods
     down.postToPid(app.processIdentifier)
@@ -108,19 +108,19 @@ enum Desktop {
           guard let current = position(item) else { break }
           if (cmd == "pageDown" ? y - current : current - y) > 20, let before, title(app) == before
           {
-            return ["verified": true, "target": cmd == "pageDown" ? "浏览器向下翻页" : "浏览器向上翻页"]
+            return ["verified": true, "target": cmd == "pageDown" ? "Page down" : "Page up"]
           }
         }
       }
-      return ["error": "已发送翻页，请核对浏览器位置"]
+      return ["error": "Scroll requested. Check the browser."]
     }
     guard let before,
       wait({
         if let current = title(app) { return current != before }
         return false
       })
-    else { return ["error": "已发送切换指令，标签页变化未确认"] }
-    return ["verified": true, "target": "浏览器已切换标签页"]
+    else { return ["error": "Tab change requested but unconfirmed"] }
+    return ["verified": true, "target": "Tab switched"]
   }
   private static func installed(_ name: String) -> URL? {
     let roots = ["/Applications", "/System/Applications", "/System/Applications/Utilities"]
@@ -195,10 +195,10 @@ enum Desktop {
     }
     guard current(), attribute(area, kAXURLAttribute) as? URL == url,
       (attribute(area, kAXTitleAttribute) as? String ?? "") == title
-    else { return ["error": "前台页面已切换，请重新读取"] }
-    guard !lines.isEmpty else { return ["error": "当前标签页没有可读的网页文字"] }
+    else { return ["error": "The page changed. Read it again."] }
+    guard !lines.isEmpty else { return ["error": "No readable text in this tab"] }
     return [
-      "target": title.isEmpty ? "当前网页" : title, "bundle": bundle, "source": "foreground_web",
+      "target": title.isEmpty ? "Current page" : title, "bundle": bundle, "source": "foreground_web",
       "text": lines.joined(separator: "\n"), "controls": controls, "verified": true,
     ]
   }
@@ -208,33 +208,33 @@ enum Desktop {
   private static func ui(_ args: [String: String]) -> [String: Any] {
     let ws = NSWorkspace.shared
     guard let app = ws.frontmostApplication, let bundle = app.bundleIdentifier, let op = args["op"]
-    else { return ["error": "未找到前台应用"] }
-    guard AXIsProcessTrusted() else { return ["error": "请在辅助功能里允许搭手"] }
+    else { return ["error": "No foreground app found"] }
+    guard AXIsProcessTrusted() else { return ["error": "Allow TapAcross in Accessibility"] }
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.18)
     let current = { ws.frontmostApplication?.processIdentifier == app.processIdentifier }
     if op != "read" && op != "page" && args["app"] != bundle {
-      return ["error": "窗口已变化，请重新读取前台 bundle"]
+      return ["error": "Window changed. Read the foreground again. bundle"]
     }
-    guard focus(app) != "AXSecureTextField" else { return ["error": "安全输入框，请手动操作"] }
+    guard focus(app) != "AXSecureTextField" else { return ["error": "Secure field. Enter text manually."] }
     if op == "type" {
       guard let text = args["arg"], !text.isEmpty,
         let raw = attribute(root, kAXFocusedUIElementAttribute),
         CFGetTypeID(raw) == AXUIElementGetTypeID()
-      else { return ["error": "需要输入焦点"] }
+      else { return ["error": "Focus a field first"] }
       let field = raw as! AXUIElement
       guard let role = attribute(field, kAXRoleAttribute) as? String,
         ["AXTextField", "AXTextArea", "AXComboBox"].contains(role),
         attribute(field, kAXSubroleAttribute) as? String != "AXSecureTextField", current()
-      else { return ["error": "请聚焦普通文本输入框"] }
+      else { return ["error": "Focus a regular text field"] }
       let result = AXUIElementSetAttributeValue(
         field, kAXSelectedTextAttribute as CFString, text as CFString)
-      guard result == .success else { return ["error": "此控件不支持插入文字"] }
-      return ["target": "已向焦点插入文字", "verified": true, "bundle": bundle]
+      guard result == .success else { return ["error": "This control does not accept text"] }
+      return ["target": "Inserted at the cursor", "verified": true, "bundle": bundle]
     }
     guard let raw = attribute(root, kAXFocusedWindowAttribute),
       CFGetTypeID(raw) == AXUIElementGetTypeID()
-    else { return ["error": "当前窗口不可读取"] }
+    else { return ["error": "Cannot read this window"] }
     let window = raw as! AXUIElement
     let browser = [
       "com.google.Chrome", "com.apple.Safari", "com.microsoft.edgemac",
@@ -259,7 +259,7 @@ enum Desktop {
           return webAreas(window) == areas
         }
       }
-      return ["error": areas.isEmpty ? "当前窗口没有可读的网页，请聚焦对应标签页" : "当前窗口包含多个网页，请聚焦目标页面"]
+      return ["error": areas.isEmpty ? "Focus a readable browser tab" : "Multiple pages found. Focus the intended tab."]
     }
     var controls = [[String]]()
     var matches = [AXUIElement]()
@@ -293,24 +293,24 @@ enum Desktop {
         }
       }
     }
-    guard current() else { return ["error": "前台已改变"] }
+    guard current() else { return ["error": "Active app changed"] }
     if op == "read" {
       return [
         "target": app.localizedName ?? bundle, "bundle": bundle, "controls": controls,
         "verified": true,
       ]
     }
-    guard op == "click", matches.count == 1 else { return ["error": "未找到唯一可按下的控件"] }
+    guard op == "click", matches.count == 1 else { return ["error": "No unique clickable control"] }
     guard let now = attribute(root, kAXFocusedWindowAttribute), CFEqual(now, window) else {
-      return ["error": "前台窗口已变更"]
+      return ["error": "Window changed"]
     }
     let ok = AXUIElementPerformAction(matches[0], kAXPressAction as CFString)
-    guard ok == .success else { return ["error": "执行状态未知，请检查后再操作"] }
-    return ["verified": true, "target": "已按下 " + (args["arg"] ?? ""), "bundle": bundle]
+    guard ok == .success else { return ["error": "Result unknown. Check before continuing."] }
+    return ["verified": true, "target": "Pressed  " + (args["arg"] ?? ""), "bundle": bundle]
   }
   private static func run(_ cmd: String) -> [String: Any] {
     let ws = NSWorkspace.shared
-    let failure = ["error": "Mac 未能核实操作，请检查前台窗口"]
+    let failure = ["error": "Mac Could not verify the action. Check the active window."]
     if cmd.hasPrefix("vision ") { return recognize(String(cmd.dropFirst(7))) }
     if cmd.hasPrefix("ax "),
       let args = try? JSONDecoder().decode([String: String].self, from: Data(cmd.dropFirst(3).utf8))
@@ -333,10 +333,10 @@ enum Desktop {
         ws.open([url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
         let visible = wait({ ws.frontmostApplication?.bundleIdentifier == "com.apple.TextEdit" })
         return [
-          "target": "已保存草稿", "verified": true, "file": url.lastPathComponent,
+          "target": "Draft saved", "verified": true, "file": url.lastPathComponent,
           "editorActive": visible,
         ]
-      } catch { return ["error": "无法核实草稿文件，请检查本地草稿目录"] }
+      } catch { return ["error": "Check the local drafts folder"] }
     }
     if ["browserNext", "browserPrevious", "pageDown", "pageUp"].contains(cmd) {
       return navigate(cmd)
@@ -353,12 +353,12 @@ enum Desktop {
         let app = NSRunningApplication.runningApplications(
           withBundleIdentifier: "com.apple.calculator"
         ).first
-      else { return ["error": "计算器没有运行"] }
+      else { return ["error": "Calculator is not running"] }
       if !app.isHidden { _ = app.hide() }
       guard
         wait({ NSRunningApplication(processIdentifier: app.processIdentifier)?.isHidden == true })
-      else { return ["error": "计算器未隐藏"] }
-      return ["target": "计算器已隐藏", "verified": true]
+      else { return ["error": "Calculator is still visible"] }
+      return ["target": "Calculator hidden", "verified": true]
     }
     if cmd == "downloads" {
       guard
@@ -373,7 +373,7 @@ enum Desktop {
     guard let id = apps[cmd] ?? direct.flatMap({ Bundle(url: $0)?.bundleIdentifier }),
       let url = direct ?? ws.urlForApplication(withBundleIdentifier: id)
     else {
-      return ["error": "未找到目标应用"]
+      return ["error": "App not found"]
     }
     if ws.frontmostApplication?.bundleIdentifier != id {
       let config = NSWorkspace.OpenConfiguration()

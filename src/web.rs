@@ -43,6 +43,23 @@ struct Text {
     early: bool,
 }
 type App = State<Arc<Engine>>;
+async fn live_prepare<const SINGLE: bool>(
+    State(e): App,
+    Path((turn, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    let result = async {
+        let rx = e
+            .pending
+            .begin_mode(id.clone(), SINGLE.then(|| turn.clone()))?;
+        let outcome = e.live_audio(turn, &id, b.to_vec(), rx).await;
+        e.timing.finish(&id, &outcome);
+        e.pending.finish(&id, false);
+        outcome
+    }
+    .await;
+    output(result)
+}
 fn output(r: anyhow::Result<serde_json::Value>) -> Response {
     match r {
         Ok(val) => Json(val).into_response(),
@@ -101,7 +118,7 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
     let warm = e.clone();
     tokio::spawn(async move {
         if warm.agent.warm().await.is_err() {
-            eprintln!("ChatGPT 预热未完成，下一条消息将重新连接");
+            eprintln!("ChatGPT Warmup incomplete. Reconnecting on the next message.");
         }
     });
     let app=Router::new()
@@ -118,10 +135,21 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
         output(r)
      }))
      .route("/api/frame",post(frame))
+     .route("/api/timings",post(|State(e):App|async move{Json(e.timing.snapshot())}))
+     .route("/api/timings/{id}",post(|State(e):App,Path(id):Path<String>,Json(t):Json<serde_json::Value>|async move{
+        if id.len()!=36 || !id.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'){return StatusCode::BAD_REQUEST}
+        e.timing.audio(&id,t); StatusCode::NO_CONTENT
+     }))
+     .route("/api/receipts",post(||async{output(crate::effect::unresolved().map(|n|json!({"unresolved":n})))}))
      .route("/api/status",post(|State(e):App|async move{Json(e.agent.status())}))
      .route("/api/reset",post(|State(e):App|async move{e.workspace.cancel();e.stop();e.agent.reset().await;e.last_local.lock().await.take();e.subtitles.lock().await.take();Json(json!({"reset":true}))}))
      .route("/api/desktop",post(|State(e):App|async move{output(e.desktop.run("front").await)}))
      .route("/api/context",post(|State(e):App|async move{output(e.environment().await)}))
+     .route("/api/warm/scene",post(|State(e):App|async move{e.prime_scene();StatusCode::NO_CONTENT}))
+     .route("/api/warm/context",post(|State(e):App|async move{
+         if e.phone.permit().is_ok(){e.feed.wake();}
+         StatusCode::NO_CONTENT
+     }))
      .route("/api/warm",post(|State(e):App|async move{
          if e.phone.permit().is_ok(){e.feed.wake();}
          let phone=e.phone.clone();
@@ -141,14 +169,31 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      .route("/api/live/preview/{turn}",post(|State(e):App,Path(turn):Path<String>,Json(t):Json<Text>|async move{
         output(e.preview(turn,t.text).await)
      }))
-     .route("/api/live/prepare/{turn}/{id}",post(|State(e):App,Path((turn,id)):Path<(String,String)>,b:Bytes|async move{
-        let result=async {
-            let rx=e.pending.begin(id.clone())?;
-            let outcome=e.live_audio(turn,&id,b.to_vec(),rx).await;
-            e.pending.finish(&id,false);
-            outcome
-        }.await;
-        output(result)
+     .route("/api/live/prepare/{turn}/{id}",post(live_prepare::<false>))
+     .route("/api/live/single/{turn}/{id}",post(live_prepare::<true>))
+
+     .route("/api/panel/prefix",post(|State(e):App,b:Bytes|async move{
+         // The prefix may page in the local recognizer during actual speech.
+         // Never forward a fragment to the agent or turn its text into a ticket.
+         if b.len() <= 32_000 && e.tracking_controls()
+            && e.phone.sensevoice().await.unwrap_or(false) {
+             let _ = e.phone.transcribe(b.to_vec()).await;
+         }
+         StatusCode::NO_CONTENT
+     }))
+     .route("/api/panel/watch",post(|State(e):App|async move{
+        if e.phone.permit().is_err(){return Json(json!({"tracking":false}))}
+        e.feed.wake();
+        Json(json!({"tracking":e.tracking_controls()}))
+     }))
+     .route("/api/draft/candidate/{id}",post(|State(e):App,Path(id):Path<String>|async move{
+        Json(json!({"ready":e.pending.draft_ready(&id).await}))
+     }))
+     .route("/api/panel/candidate/{id}",post(|State(e):App,Path(id):Path<String>|async move{
+        Json(json!({"candidate": e.pending.panel_candidate(&id).await}))
+     }))
+     .route("/api/live/open/{turn}/{id}",post(|State(e):App,Path((turn,id)):Path<(String,String)>|async move{
+        Json(json!({"candidate":e.pending.open_candidate(&turn,&id).await}))
      }))
      .route("/api/live/agree/{turn}/{id}",post(|State(e):App,Path((turn,id)):Path<(String,String)>,Json(t):Json<Text>|async move{
         Json(json!({"agreed":e.agrees(turn,&id,t.text).await}))
@@ -159,7 +204,8 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      .route("/api/prepare/{id}",post(|State(e):App,Path(id):Path<String>,b:Bytes|async move{
         let result=async {
             let rx=e.pending.begin(id.clone())?;
-            let outcome=e.process(String::new(),Some(b.to_vec()),Some(rx),None).await;
+            let outcome=e.process(String::new(),Some(b.to_vec()),Some((&id,rx)),None).await;
+            e.timing.finish(&id,&outcome);
             e.pending.finish(&id,false);
             outcome
         }.await;
