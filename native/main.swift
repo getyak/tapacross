@@ -392,7 +392,14 @@ typealias Reply = [String: Any]
       let text = result["answer"] as? String, !text.isEmpty, result["stopped"] as? Bool != true
     {
       let meta = result["sidebar"] as? Reply
-      if meta != nil || text.count > 85 {
+      let launchFailed =
+        (result["events"] as? [Reply])?.last(where: { $0["op"] as? String == "open" })?["verified"]
+        as? Bool == false
+      let clipped =
+        (text as NSString).size(withAttributes: [
+          .font: headline.font ?? NSFont.systemFont(ofSize: 13)
+        ]).width > 290
+      if meta != nil || text.count > 85 || (launchFailed && clipped) {
         desk.receive([
           "op": "read", "title": meta?["title"] as? String ?? "搭手回复",
           "source": meta == nil ? "搭手" : "YouTube · " + (meta?["id"] as? String ?? ""),

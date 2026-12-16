@@ -48,6 +48,7 @@ pub struct Engine {
     pub(crate) desktop: crate::mac::Desktop,
     pub(crate) agent: crate::agent::Agent,
     pub profiles: Vec<Profile>,
+    catalog: crate::apps::Catalog,
     pub active: std::sync::atomic::AtomicUsize,
     pub feed: Feed,
     pub pending: Pending,
@@ -77,14 +78,9 @@ fn ms(start: Instant) -> u64 {
 impl Engine {
     pub fn attach() -> Result<Arc<Self>> {
         let phone = Arc::new(Phone::attach()?);
-        let mut profiles = Profile::load()?;
-        if std::env::var_os("VELOTAP_PROFILE").is_none() {
-            for p in crate::context::installed(&phone).unwrap_or_default() {
-                if !profiles.iter().any(|other| other.bundle == p.bundle) {
-                    profiles.push(p)
-                }
-            }
-        }
+        let profiles = Profile::load()?;
+        let catalog = crate::apps::Catalog::default();
+        catalog.snapshot(&phone, &profiles);
         let feed = frames::stream(phone.clone());
         Ok(Arc::new(Self {
             workspace: Default::default(),
@@ -93,6 +89,7 @@ impl Engine {
             vision: Default::default(),
             subtitles: Default::default(),
             profiles,
+            catalog,
             active: std::sync::atomic::AtomicUsize::new(0),
             feed,
             busy: Mutex::new(()),
@@ -126,8 +123,9 @@ impl Engine {
         ensure!(self.busy.try_lock().is_ok(), "正在操作");
         self.phone.unlocked().await?;
         let (id, mut name) = self.phone.active().await?;
-        if let Some(index) = self.profiles.iter().position(|p| p.bundle == id) {
-            let p = &self.profiles[index];
+        let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+        if let Some(index) = profiles.iter().position(|p| p.bundle == id) {
+            let p = &profiles[index];
             name = p.names[0].clone();
             if !p.tabs.is_empty() {
                 self.active.store(index, Ordering::SeqCst);
@@ -185,8 +183,9 @@ impl Engine {
         accepted?;
         let (q, asr) = transcript?;
         let mut state = state?;
-        if speech {
-            let names = crate::context::speech_names(&self.profiles, &q);
+        {
+            let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+            let names = crate::context::speech_names(&profiles, &q);
             if !names.is_empty() {
                 state["iPhone已安装的近音应用名"] = json!(names);
             }
@@ -239,23 +238,14 @@ impl Engine {
         let op = call["op"].as_str().context("缺少手机操作")?;
         let arg = call["arg"].as_str().unwrap_or_default();
         let key = |s: &str| s.to_lowercase().replace(' ', "");
-        let lookup = |name: &str| -> Result<usize> {
-            let mut apps = self.profiles.iter().enumerate().filter(|(_, p)| {
-                p.bundle.eq_ignore_ascii_case(name) || p.names.iter().any(|n| key(n) == key(name))
-            });
-            let (i, _) = apps
-                .next()
-                .context("没有找到这个已安装的应用，可用 apps 查看名称")?;
-            ensure!(apps.next().is_none(), "应用名称重复");
-            Ok(i)
-        };
+        let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+        let lookup = |name: &str| crate::apps::lookup(&profiles, name);
         if op == "apps" {
-            let names = self
-                .profiles
-                .iter()
-                .map(|p| &p.names[0])
-                .collect::<Vec<_>>();
-            return Ok(json!({"target":"iPhone 应用","apps":names,"verified":true}));
+            let names: Vec<_> = profiles.iter().map(|p| &p.names[0]).collect();
+            let bundles: Vec<_> = profiles.iter().map(|p| &p.bundle).collect();
+            return Ok(
+                json!({"target":"iPhone 应用","apps":names,"bundle_ids":bundles,"usage":"Use op=open and app=exact name or corresponding bundle_ids entry (same index).","verified":true}),
+            );
         }
         if op == "show" {
             self.feed.wake();
@@ -265,7 +255,10 @@ impl Engine {
         if !matches!(op, "open" | "home") {
             use crate::phone::Gesture;
             let id = self.phone.foreground().await?;
-            let video = id == "com.zhiliaoapp.musically";
+            let video = matches!(
+                id.as_str(),
+                "com.zhiliaoapp.musically" | "com.ss.iphone.ugc.Aweme"
+            );
             if op == "screen" || (video && matches!(op, "show" | "current" | "read" | "tabs")) {
                 let mut r = self.screen(&id).await?;
                 if op == "show" {
@@ -276,7 +269,7 @@ impl Engine {
             if op == "keys" && !video {
                 let app = call["app"].as_str().unwrap_or_default();
                 ensure!(
-                    app == id || lookup(app).is_ok_and(|i| self.profiles[i].bundle == id),
+                    app == id || lookup(app).is_ok_and(|i| profiles[i].bundle == id),
                     "请指定当前应用"
                 );
                 ensure!(
@@ -312,7 +305,7 @@ impl Engine {
                 let app = call["app"].as_str().unwrap_or_default();
                 ensure!(
                     app == id
-                        || lookup(app).is_ok_and(|i| self.profiles[i].bundle == id)
+                        || lookup(app).is_ok_and(|i| profiles[i].bundle == id)
                         || (app.is_empty() && matches!(op, "next" | "previous" | "up" | "down")),
                     "请指定当前 app，先读取画面"
                 );
@@ -372,14 +365,14 @@ impl Engine {
             "show" | "current" => Action::Current,
             "home" => Action::Home,
             "open" => {
-                index = lookup(arg)?;
+                index = crate::apps::open(&profiles, call)?;
                 Action::Open
             }
             "tabs" => Action::Options,
             "tab" => {
                 if let Some(app) = call["app"].as_str().filter(|s| !s.is_empty()) {
                     index = lookup(app)?;
-                    if let Some(tab) = self.profiles[index]
+                    if let Some(tab) = profiles[index]
                         .tabs
                         .iter()
                         .position(|names| names.iter().any(|n| key(n) == key(arg)))
@@ -387,7 +380,7 @@ impl Engine {
                         Action::Tab(tab)
                     } else {
                         ensure!(
-                            self.phone.foreground().await? == self.profiles[index].bundle,
+                            self.phone.foreground().await? == profiles[index].bundle,
                             "先打开目标应用，再读底栏"
                         );
                         Action::VisibleTab(key(arg))
@@ -413,7 +406,7 @@ impl Engine {
                 ensure!(
                     call["app"].as_str().is_some_and(|a| a == id
                         || a == name
-                        || lookup(a).is_ok_and(|i| self.profiles[i].bundle == id)),
+                        || lookup(a).is_ok_and(|i| profiles[i].bundle == id)),
                     "请先读取前台应用，用 app 指定当前 bundle"
                 );
                 let target = if op == "tap" {
@@ -451,7 +444,7 @@ impl Engine {
         } else {
             self.phone.tree().await
         };
-        let profile = &self.profiles[index];
+        let profile = &profiles[index];
         let mut r = self
             .navigate(profile, action, before, ms(start), epoch, start)
             .await?;
@@ -497,7 +490,9 @@ impl Engine {
                     "已请求打开，请核对前台应用"
                 );
             }
-            return Ok(json!({"verified":true,"verified_ms":ms(start),"opened":profile.names[0]}));
+            return Ok(
+                json!({"verified":true,"verified_ms":ms(start),"opened":profile.names[0],"bundle":profile.bundle,"target":format!("已打开{}",profile.names[0])}),
+            );
         }
         if op == Action::Home {
             self.phone.home().await?;
@@ -515,7 +510,8 @@ impl Engine {
             read_ms = ms(start);
         }
         let (bundle, title) = context::root(&raw)?;
-        let actual = self.profiles.iter().find(|p| p.bundle == bundle);
+        let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+        let actual = profiles.iter().find(|p| p.bundle == bundle);
         match op {
             Action::Options => {
                 let live = context::tabs(&raw)?;

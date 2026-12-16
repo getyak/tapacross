@@ -6,7 +6,7 @@ A Rust runtime for voice-driven automation on macOS and a USB-connected iPhone. 
 
 ## Build
 
-Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.6.0 was tested with Codex CLI 0.163.0.
+Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.6.1 was tested with Codex CLI 0.163.0.
 
 ```sh
 git clone https://github.com/getyak/tapacross.git
@@ -55,6 +55,10 @@ Rust / Axum + Tokio
 2. **Commit.** Resumed speech cancels the provisional request. Only a confirmation with the matching request ID releases the transcript. Long utterances span several recognition windows and produce one model request. The default [SenseVoice configuration](scripts/sensevoice.py) expects 16 kHz mono PCM16 and recognizes Mandarin.
 3. **Dispatch.** The [agent loop](src/agent.rs) sends the transcript, foreground context, and possible installed app names to an ephemeral model thread. It caches completed tool results by call ID within the turn. Repeating the same call ID returns the cached result. A fresh ID can still repeat an action.
 4. **Interrupt.** Stop or a newer committed turn advances the controller epoch. The previous turn loses permission to publish progress or dispatch further steps. An action already sent to the OS can still complete.
+
+### Application resolution
+
+On launch the controller opens the Codex thread without submitting a synthetic prompt. The first generation belongs to the user. For `iphone.open`, send `{"op":"open","app":"Clock"}`. The legacy `arg` field still works. The [resolver](src/apps.rs) uses verified device entries and built-in profiles, reloads changed cache and alias files, and rejects conflicting targets. `iphone.apps` returns parallel `apps` and `bundle_ids` arrays. A successful launch includes the observed bundle ID. Speech similarity only supplies hints to the model.
 
 ### Device I/O
 

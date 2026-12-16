@@ -55,11 +55,15 @@ pub fn installed(p: &Phone) -> Result<Vec<Profile>> {
             continue;
         }
         let mut names = vec![name.to_string()];
-        if bundle == "com.xingin.discover" {
-            names.extend(["小红书".into(), "Xiaohongshu".into()]);
-        }
-        if bundle == "com.apple.mobilesafari" {
-            names.push("浏览器".into());
+        names.extend(crate::apps::aliases(bundle).iter().map(|s| s.to_string()));
+        if let Some(words) = row["aliases"].as_array() {
+            names.extend(
+                words
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned),
+            );
         }
         if let Some(words) = aliases.get(bundle) {
             names.extend(

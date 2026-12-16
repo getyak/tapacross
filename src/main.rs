@@ -1,4 +1,5 @@
 mod agent;
+mod apps;
 mod context;
 mod engine;
 mod frames;

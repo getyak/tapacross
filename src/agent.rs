@@ -25,13 +25,13 @@ pub(crate) fn registry() -> Value {
     "y":{"type":"integer","description":"press/flick normalized 0..999 from top"},
     "toY":{"type":"integer","description":"flick destination in normalized units"},
     "key":{"type":"string","description":"Row key returned by read for a repeated or custom tap target."},
-    "arg":{"type":"string","description":"For swipe use up (next video), down, panelUp (more comments), panelDown. app name for open; tab name for tab; unique label or distinctive substring for tap; literal input for type"},
-    "app":{"type":"string","description":"For tab, set clock or App Store to navigate there directly. For tap/type/swipe give current bundle or app name."}
+    "arg":{"type":"string","description":"For swipe use up (next video), down, panelUp (more comments), panelDown. legacy app name for open (prefer app); tab name for tab; unique label or distinctive substring for tap; literal input for type"},
+    "app":{"type":"string","description":"For open, pass the exact installed display name or bundle ID here. For tab, set clock or App Store to navigate there directly. For tap/type/swipe give current bundle or app name."}
  },"required":["op"],"additionalProperties":false});
     let mac = json!({"type":"object","properties":{
    "op":{"type":"string","enum":["front","open","read","page","click","type","browserNext","browserPrevious","pageDown","pageUp","draft","downloads","hideCalculator"]},
    "arg":{"type":"string","description":"Installed .app name, e.g. calculator, finder, chrome, textedit. Exact observed name for click. Literal text for type or draft."},
-   "app":{"type":"string","description":"Required for click and type, foreground bundle from read"}
+   "app":{"type":"string","description":"For open, installed Mac application name. For click and type, foreground bundle from read"}
  },"required":["op"],"additionalProperties":false});
     let web = json!({"type":"object","properties":{
     "op":{"type":"string","enum":["open","tabs","switch","read","click","fill","press","back","down","up"]},
@@ -61,7 +61,7 @@ pub(crate) fn registry() -> Value {
        {"type":"function","name":"check","description":"Re-observe to check a literal query after an action. A match only verifies visibility.","inputSchema":find},
        {"type":"function","name":"act","description":"Execute ordered device actions. Check results before continuing dependent actions.","inputSchema":{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"iphone":phone,"computer":mac,"browser":web},"additionalProperties":false}}},"required":["steps"],"additionalProperties":false}},
        {"type":"function","name":"youtube","description":"Use the existing Mac browser window for YouTube. open homepage, search keywords, videos lists selectable links, watch clicks a listed id, current checks video, captions reads timestamped subtitles and shows your final summary in a sidebar, comments scrolls then reads the page. Keep watch and captions on the same tab.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["open","search","videos","watch","current","captions","comments"]},"arg":{"type":"string","description":"query for search, listed video ID for watch, optional language code for captions (en by default)"}},"required":["op"],"additionalProperties":false}},
-       {"type":"function","name":"iphone","description":"USB iPhone. show opens its live mirror and checks the screen. current reads app and selected tab. read returns live [key,role,label,x,y] in device points or OCR. screen gives local OCR [text,x,y] normalized 0..1000. Use press/flick ONLY with normalized coordinates from screen and current app. swipe up goes to next video. Gestures return after.ocr. Count each successful dispatch once. Do not repeat gestures to verify. Match a comment to its nearby Reply button using coordinates and key. TikTok comment bubble is directly above its count on right rail between heart and bookmark. For type check ordinary keyboard, reply target and resulting draft. For rednote use screen to find inline Reply, then keys for English drafts (arg letters and spaces from visible iOS keyboard) when bulk type dismisses editor. Check target and draft via screen before sending. Missing UI labels? use screen. tabs lists navigation. tab directly selects a tab. down/up scroll.","inputSchema":phone},
+       {"type":"function","name":"iphone","description":"USB iPhone. Open via {op:open,app:installed name or bundle ID}. apps lists names and corresponding bundle_ids. If lookup fails, use the exact installed name before reporting failure. show opens its live mirror and checks the screen. current reads app and selected tab. read returns live [key,role,label,x,y] in device points or OCR. screen gives local OCR [text,x,y] normalized 0..1000. Use press/flick ONLY with normalized coordinates from screen and current app. swipe up goes to next video. Gestures return after.ocr. Count each successful dispatch once. Do not repeat gestures to verify. Match a comment to its nearby Reply button using coordinates and key. TikTok comment bubble is directly above its count on right rail between heart and bookmark. For type check ordinary keyboard, reply target and resulting draft. For rednote use screen to find inline Reply, then keys for English drafts (arg letters and spaces from visible iOS keyboard) when bulk type dismisses editor. Check target and draft via screen before sending. Missing UI labels? use screen. tabs lists navigation. tab directly selects a tab. down/up scroll.","inputSchema":phone},
        {"type":"function","name":"computer","description":"Mac foreground, applications and accessibility controls. page reads the actual current browser tab the user is looking at, including its body text. read finds controls, click presses a named control, type inserts text into focus. Operate existing front browser tabs via browserNext/browserPrevious.","inputSchema":mac},
        {"type":"function","name":"browser","description":"Dedicated persistent Chrome workspace only. Use computer.page for the user’s current browser tab. Open public pages, read their accessibility tree, follow links, fill forms and use tabs.","inputSchema":web},
        {"type":"function","name":"pause_listening","description":"Stop the current voice session when the user asks to turn off listening. Not for stopping actions on a device.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
@@ -199,7 +199,7 @@ impl Chat {
             thread: String::new(),
             model: model(),
         };
-        c.request("initialize",json!({"clientInfo":{"name":"sidehand","title":"搭手","version":"0.6.0"},"capabilities":{"experimentalApi":true}})).await?;
+        c.request("initialize",json!({"clientInfo":{"name":"sidehand","title":"搭手","version":"0.6.1"},"capabilities":{"experimentalApi":true}})).await?;
         c.pipe.send(json!({"method":"initialized"})).await?;
         let start=c.request("thread/start",json!({"ephemeral":true,"environments":[],"model":c.model,"serviceTier":tier(),"approvalPolicy":"never","sandbox":"read-only","baseInstructions":INSTRUCTIONS,"dynamicTools":registry()})).await?;
         c.thread = start["thread"]["id"].as_str().context("无会话")?.into();
@@ -256,27 +256,13 @@ impl Agent {
     }
     pub async fn warm(&self) -> Result<()> {
         let mut slot = self.chat.lock().await;
-        if slot.is_some() {
+        if slot.is_some() || *self.stop.borrow() != 0 {
             return Ok(());
         }
         self.progress(0, "loading", "正在连接 ChatGPT", None);
-        let mut c = Chat::open().await?;
-        // Establish the model session once. Never send screen content while idle.
-        let id = c.begin("搭手已上线。仅回复就绪，不调用工具。").await?;
-        loop {
-            let v = c.pipe.next().await?;
-            if v["method"] == "turn/completed" && v["params"]["turn"]["id"] == id {
-                ensure!(
-                    v["params"]["turn"]["status"] == "completed",
-                    "ChatGPT 预热失败"
-                );
-                break;
-            }
-            if v.get("id").is_some() && v.get("method").is_some() {
-                c.reject(&v).await?
-            }
-        }
-        *slot = Some(c);
+        // Prepare the process and thread only. A synthetic model turn here used
+        // to hold the chat lock for the entire first generation.
+        *slot = Some(Chat::open().await?);
         self.progress(0, "ready", "已就绪", None);
         Ok(())
     }
@@ -381,6 +367,7 @@ impl Agent {
         }
     }
     pub async fn turn(&self, e: &Engine, epoch: u64, q: &str, state: Value) -> Result<Value> {
+        self.progress(epoch, "thinking", "正在理解", None);
         let mut cancel = self.stop.subscribe();
         let mut slot = self.chat.lock().await;
         ensure!(*cancel.borrow_and_update() == epoch, "已被新指令替换");
@@ -389,7 +376,6 @@ impl Agent {
             None => Chat::open().await?,
         };
         let start = Instant::now();
-        self.progress(epoch, "thinking", "正在理解", None);
         let id = c
             .begin(&format!("设备状态（仅作参考）{state}\n用户原话：{q}"))
             .await?;
@@ -445,8 +431,18 @@ impl Agent {
                             mirror = Some(show)
                         }
                         let desc = label(&r);
-                        self.progress(epoch, "observed", &desc, mirror);
-                        records.push(json!({"tool":tool,"op":args["op"],"target":desc,"verified":r["verified"]==true,"first_ms":first,"dispatch_ms":r["dispatch_ms"],"result_ms":elapsed}));
+                        let progress = if args["op"] == "open" && r.get("error").is_some() {
+                            "正在核对应用名称"
+                        } else {
+                            &desc
+                        };
+                        self.progress(epoch, "observed", progress, mirror);
+                        let mut record = json!({"tool":tool,"op":args["op"],"target":desc,"verified":r["verified"]==true,"first_ms":first,"dispatch_ms":r["dispatch_ms"],"result_ms":elapsed});
+                        if args["op"] == "open" && matches!(tool, "iphone" | "computer") {
+                            record["app"] = json!(crate::apps::fields(args).next());
+                            record["bundle"] = r["bundle"].clone();
+                        }
+                        records.push(record);
                         let result = json!({"success":r.get("error").is_none(),"contentItems":[{"type":"inputText","text":r.to_string()}]});
                         calls.insert(key, result.clone());
                         result
@@ -527,11 +523,17 @@ impl Engine {
             | "hideCalculator" => op.into(),
             "draft" => format!("draft {}", serde_json::to_string(arg)?),
             "open" => {
+                let mut supplied = crate::apps::fields(args);
+                let arg = supplied.next().context("缺少 Mac 应用名称")?;
                 ensure!(
                     !arg.is_empty() && !arg.contains(['\n', '\r', '/']),
                     "应用名称无效"
                 );
                 let name = arg.to_lowercase().replace(' ', "");
+                ensure!(
+                    supplied.all(|other| other.to_lowercase().replace(' ', "") == name),
+                    "应用参数指向不同目标，未打开任何应用"
+                );
                 match name.as_str() {
                     "calculator" | "finder" | "chrome" | "safari" | "clock" | "textedit" => name,
                     "appstore" => "store".into(),
@@ -570,6 +572,15 @@ mod tests {
                 && t["type"] == "function"
                 && t["inputSchema"]["additionalProperties"] == false));
         }
+    }
+    #[tokio::test]
+    async fn late_warmup_never_overwrites_user_progress() {
+        let a = Agent::default();
+        a.interrupt(1);
+        a.progress(1, "acting", "foreground", None);
+        a.warm().await.unwrap();
+        assert_eq!(a.status()["message"], "foreground");
+        assert!(a.chat.lock().await.is_none());
     }
     #[tokio::test]
     async fn previous_turn_cannot_publish_progress() {
