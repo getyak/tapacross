@@ -6,10 +6,14 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 pub const MODEL: &str = "Qwen3-0.6B-Q8_0";
-const PROMPTS: [&str; 3] = [
+const PROMPTS: [&str; 7] = [
     include_str!("open.txt"),
     include_str!("view.txt"),
     include_str!("verify.txt"),
+    include_str!("tabs.txt"),
+    include_str!("tabs_check.txt"),
+    include_str!("feed.txt"),
+    include_str!("feed_check.txt"),
 ];
 
 #[derive(Debug, PartialEq)]
@@ -19,6 +23,9 @@ pub enum Plan {
     Hide,
     Current,
     Home,
+    Tabs(String),
+    Tab(String, String),
+    Swipe(String, bool),
 }
 
 #[derive(Clone, Default)]
@@ -28,6 +35,7 @@ impl Router {
         Self(std::env::var_os("SIDEHAND_LIVE_SOCKET").and_then(|path| {
             Client::builder()
                 .no_proxy()
+                .timeout(Duration::from_secs(4))
                 .unix_socket(std::path::PathBuf::from(path))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -44,7 +52,15 @@ impl Router {
                     .await
                     .is_ok_and(|r| r.status().is_success())
                 {
-                    tokio::join!(predict(c, 0, ""), predict(c, 1, ""), predict(c, 2, ""));
+                    tokio::join!(
+                        predict(c, 0, ""),
+                        predict(c, 1, ""),
+                        predict(c, 2, ""),
+                        predict(c, 3, ""),
+                        predict(c, 4, ""),
+                        predict(c, 5, ""),
+                        predict(c, 6, "")
+                    );
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
@@ -52,6 +68,45 @@ impl Router {
         })
         .await;
     }
+    pub async fn route(
+        &self,
+        query: &str,
+        apps: &[Profile],
+        foreground: Option<&str>,
+    ) -> Option<Plan> {
+        let Some(id) = foreground else {
+            return self.plan(query, apps).await;
+        };
+        let c = self.0.as_ref()?;
+        if query.contains(['<', '>', '\n', '\r']) {
+            return None;
+        }
+        let profile = apps.iter().find(|p| p.bundle == id && !p.tabs.is_empty());
+        let tab = profile.and_then(|p| bind_tab(query, p));
+        // Do not mask the clock's full "world clock" label as a request to
+        // launch Clock. Keep multiple devices and unrelated apps with the agent.
+        let (_, app) = ground(query, apps)?;
+        if app.is_some() && tab.is_none() {
+            return self.plan(query, apps).await;
+        }
+        let (input, label) = tab.unwrap_or_else(|| (query.trim().to_owned(), String::new()));
+        let slot = if profile.is_some() { 3 } else { 5 };
+        let nav = async {
+            let (a, b) = tokio::join!(predict(c, slot, &input), predict(c, slot + 1, &input));
+            navigation(id, profile.is_some(), &label, &a?, &b?)
+        };
+        // When the utterance names an actual bottom tab, the two tab votes
+        // already include rejection. A rejected request goes to the agent.
+        if !label.is_empty() {
+            return nav.await;
+        }
+        let (regular, extra) = tokio::join!(self.plan(query, apps), nav);
+        match (regular, extra) {
+            (Some(plan), None) | (None, Some(plan)) => Some(plan),
+            _ => None,
+        }
+    }
+
     pub async fn plan(&self, query: &str, apps: &[Profile]) -> Option<Plan> {
         let client = self.0.as_ref()?;
         if query.contains(['<', '>', '\n', '\r']) {
@@ -63,15 +118,64 @@ impl Router {
         if !review.ends_with(['。', '！', '!', '？', '?', '.']) {
             review.push('。')
         }
-        // Different prompts, same weights. Batch both prefilled slots. Never
-        // wait for a local backlog before falling through to the main agent.
-        let (a, b) = tokio::time::timeout(Duration::from_millis(180), async {
-            tokio::join!(predict(client, slot, &input), predict(client, 2, &review))
-        })
-        .await
-        .ok()?;
+        // The transport timeout covers a stalled socket. A latency target
+        // must not force a valid local decision into a full cloud round trip.
+        let (a, b) = tokio::join!(predict(client, slot, &input), predict(client, 2, &review));
         let plan = decide(bundle, &a?)?;
         agrees(&plan, &b?).then_some(plan)
+    }
+}
+
+fn bind_tab(query: &str, p: &Profile) -> Option<(String, String)> {
+    let mut text = query.trim().to_lowercase();
+    let mut hit = None;
+    for labels in &p.tabs {
+        for name in labels {
+            let needle = name.to_lowercase();
+            if needle.is_empty() {
+                continue;
+            }
+            for (start, s) in text.match_indices(&needle) {
+                let end = start + s.len();
+                if (needle.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && text[..start].ends_with(|c: char| c.is_ascii_alphanumeric()))
+                    || (needle.ends_with(|c: char| c.is_ascii_alphanumeric())
+                        && text[end..].starts_with(|c: char| c.is_ascii_alphanumeric()))
+                {
+                    continue;
+                }
+                if let Some((i, j, label)) = hit {
+                    if label != &labels[0] || start >= j || end <= i {
+                        return None;
+                    }
+                    if end - start <= j - i {
+                        continue;
+                    }
+                }
+                hit = Some((start, end, &labels[0]));
+            }
+        }
+    }
+    let (i, j, name) = hit?;
+    text.replace_range(i..j, "TAB");
+    Some((text, name.clone()))
+}
+
+fn navigation(id: &str, tabs: bool, label: &str, a: &Value, b: &Value) -> Option<Plan> {
+    if a["content"] != b["content"] || [a, b].iter().any(|r| r["truncated"] != false) {
+        return None;
+    }
+    let score = |v: &Value| {
+        v["completion_probabilities"][0]["logprob"]
+            .as_f64()
+            .map(f64::exp)
+    };
+    let min = score(a)?.min(score(b)?);
+    match (tabs, a["content"].as_str()?) {
+        (true, "L") if label.is_empty() && min > 0.90 => Some(Plan::Tabs(id.into())),
+        (true, "T") if !label.is_empty() && min > 0.95 => Some(Plan::Tab(id.into(), label.into())),
+        (false, dir @ ("N" | "P")) if min > 0.98 => Some(Plan::Swipe(id.into(), dir == "N")),
+        _ => None,
     }
 }
 
@@ -177,6 +281,29 @@ mod tests {
         }
     }
     #[test]
+    fn navigation_needs_a_grounded_target_and_consensus() {
+        let clock = Profile {
+            bundle: "device".into(),
+            names: vec![],
+            tabs: vec![vec!["Foo".into()], vec!["Bar".into()]],
+        };
+        assert_eq!(
+            bind_tab("切到foo", &clock),
+            Some(("切到TAB".into(), "Foo".into()))
+        );
+        assert!(bind_tab("切到foo和bar", &clock).is_none());
+        assert!(bind_tab("打开foot", &clock).is_none());
+        let vote = |c: &str| json!({"truncated":false,"content":c,"completion_probabilities":[{"logprob":-0.001}]});
+        assert!(navigation("id", true, "", &vote("T"), &vote("T")).is_none());
+        assert!(navigation("id", false, "", &vote("N"), &vote("P")).is_none());
+        assert!(navigation("id", true, "", &vote("N"), &vote("N")).is_none());
+        assert_eq!(
+            navigation("id", false, "", &vote("N"), &vote("N")),
+            Some(Plan::Swipe("id".into(), true))
+        );
+    }
+
+    #[test]
     fn only_unique_installed_entities_bind() {
         let apps = [app("X", "one"), app("Astra", "two"), app("天气", "three")];
         assert_eq!(
@@ -204,6 +331,44 @@ mod tests {
         assert_eq!(decide(None, &json!({})), None);
         assert!(!agrees(&Plan::Home, &r));
         assert!(!agrees(&Plan::Show, &json!({})));
+    }
+    #[tokio::test]
+    #[ignore = "requires the seven-slot llama-server on SIDEHAND_LIVE_SOCKET"]
+    async fn real_navigation() {
+        let model = Router::attach();
+        model.warm().await;
+        let apps = [Profile {
+            bundle: "tabs".into(),
+            names: vec!["Example".into()],
+            tabs: vec![vec!["发现".into()], vec!["专栏".into()]],
+        }];
+        for (q, id, expected) in [
+            (
+                "请只读检查我手机上当前应用的底部标签，按顺序告诉我名称，不做任何修改，不点击。",
+                "tabs",
+                Some(Plan::Tabs("tabs".into())),
+            ),
+            (
+                "帮我切到专栏",
+                "tabs",
+                Some(Plan::Tab("tabs".into(), "专栏".into())),
+            ),
+            ("别切到发现", "tabs", None),
+            ("在电脑上切换到专栏", "tabs", None),
+            ("下一个视频", "feed", Some(Plan::Swipe("feed".into(), true))),
+            (
+                "上一个视频",
+                "feed",
+                Some(Plan::Swipe("feed".into(), false)),
+            ),
+            ("别翻下一条视频", "feed", None),
+            ("下一条评论", "feed", None),
+            ("在电脑上播放下一个视频", "feed", None),
+            ("你刚才翻到下一条视频了吗", "feed", None),
+            ("先翻下一条视频再点赞", "feed", None),
+        ] {
+            assert_eq!(model.route(q, &apps, Some(id)).await, expected, "{q}");
+        }
     }
     #[tokio::test]
     #[ignore = "requires pinned, running llama-server on SIDEHAND_LIVE_SOCKET"]

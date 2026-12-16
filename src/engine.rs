@@ -40,6 +40,17 @@ impl Pending {
         self.0.lock().unwrap().take();
     }
 }
+fn animated_feed(id: &str) -> bool {
+    matches!(id, "com.zhiliaoapp.musically" | "com.ss.iphone.ugc.Aweme")
+}
+enum Observation {
+    NativeTabs,
+    VideoFrame,
+}
+struct Evidence {
+    at: Instant,
+    page: Value,
+}
 pub struct Engine {
     pub(crate) workspace: Arc<crate::workspace::Workspace>,
     pub(crate) live: crate::live::Router,
@@ -172,10 +183,77 @@ impl Engine {
                 None => query,
             };
             ensure!(!q.trim().is_empty(), "没有听清");
-            let asr = ms(start);
+            Ok::<_, anyhow::Error>((q, ms(start)))
+        };
+        let prepare = async {
+            use crate::live::Plan;
             let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
-            let plan = self.live.plan(&q, &profiles).await;
-            Ok::<_, anyhow::Error>((q, asr, plan, ms(start) - asr))
+            let (tx, rx) = oneshot::channel();
+            let sense = async {
+                let phone = tokio::time::timeout(Duration::from_millis(450), self.environment())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                let bundle = phone["bundle"].as_str().map(str::to_owned);
+                let _ = tx.send(phone);
+                let id = bundle?;
+                // Do not request an XCTest snapshot on an animated surface.
+                // The local frame reader can run while the model votes.
+                let kind = if profiles
+                    .iter()
+                    .any(|p| p.bundle == id && !p.tabs.is_empty())
+                {
+                    Observation::NativeTabs
+                } else if animated_feed(&id) {
+                    Observation::VideoFrame
+                } else {
+                    return None;
+                };
+                self.prepare_observation(observed, &id, kind).await.ok()
+            };
+            let decide = async {
+                let (q, asr) = listen.await?;
+                let phone = rx.await.unwrap_or_default();
+                let then = Instant::now();
+                let plan = self
+                    .live
+                    .route(&q, &profiles, phone["bundle"].as_str())
+                    .await;
+                Ok::<_, anyhow::Error>((q, asr, plan, ms(then), phone))
+            };
+            tokio::pin!(sense, decide);
+            let (decision, preflight) = tokio::select! {
+                page=&mut sense=>(decide.await,page),
+                decision=&mut decide=>{
+                    let page=if matches!(&decision,Ok((_,_,Some(Plan::Tabs(_)|Plan::Tab(..)|Plan::Swipe(..)),_,_))) {sense.await}else{None};
+                    (decision,page)
+                }
+            };
+            let (q, asr, mut plan, route_ms, phone) = decision?;
+            let evidence = match &plan {
+                Some(Plan::Tabs(_) | Plan::Tab(..)) => preflight,
+                Some(Plan::Swipe(id, _)) => {
+                    // Other apps can also present a feed. Only pay for OCR
+                    // there once the model actually requests a swipe.
+                    let evidence = if animated_feed(id) {
+                        preflight
+                    } else {
+                        self.prepare_observation(observed, id, Observation::VideoFrame)
+                            .await
+                            .ok()
+                    };
+                    if !evidence
+                        .as_ref()
+                        .is_some_and(|e| crate::transition::feed(&e.page))
+                    {
+                        plan = None;
+                    }
+                    evidence
+                }
+                _ => None,
+            };
+            Ok::<_, anyhow::Error>((q, asr, plan, route_ms, phone, evidence))
         };
         let accept = async {
             if let Some(rx) = confirmation {
@@ -186,17 +264,15 @@ impl Engine {
             }
             Ok::<_, anyhow::Error>(())
         };
-        let (transcript, accepted, state) = tokio::join!(listen, accept, self.agent_context());
-        accepted?;
-        let (q, asr, plan, route_ms) = transcript?;
-        let mut state = state?;
-        {
-            let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
-            let names = crate::context::speech_names(&profiles, &q);
-            if !names.is_empty() {
-                state["iPhone已安装的近音应用名"] = json!(names);
-            }
-        }
+        let desktop = tokio::time::timeout(Duration::from_millis(180), self.desktop.run("front"));
+        // A revoked ticket drops speculative work immediately. Recognition
+        // errors still wait for confirmation so a pause cannot submit a prefix.
+        let (prepared, (), mac) = tokio::try_join!(
+            async { Ok::<_, anyhow::Error>(prepare.await) },
+            accept,
+            async { Ok::<_, anyhow::Error>(desktop.await) }
+        )?;
+        let (q, asr, plan, route_ms, phone, evidence) = prepared?;
         let epoch = self
             .epoch
             .compare_exchange(observed, observed + 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -205,7 +281,7 @@ impl Engine {
         self.agent.interrupt(epoch);
         let ready = ms(start);
         let mut reply = if let Some(plan) = plan {
-            let result = self.local_turn(epoch, plan).await;
+            let result = self.local_turn(epoch, plan, evidence).await;
             let mut last = self.last_local.lock().await;
             if self.epoch.load(Ordering::SeqCst) != epoch {
                 return Ok(json!({"superseded":true,"target":"上一句已中断"}));
@@ -222,6 +298,12 @@ impl Engine {
                 }
             }
         } else {
+            let mut state = json!({"mac":mac.ok().and_then(Result::ok).map(|v|v["target"].clone()),"iphone":phone["phone"]});
+            let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+            let names = crate::context::speech_names(&profiles, &q);
+            if !names.is_empty() {
+                state["iPhone已安装的近音应用名"] = json!(names)
+            }
             if let Some(prev) = self.last_local.lock().await.take() {
                 state["previous_local_turn"] = prev;
             }
@@ -244,7 +326,37 @@ impl Engine {
         Ok(reply)
     }
 
-    async fn local_turn(&self, epoch: u64, plan: crate::live::Plan) -> Result<Value> {
+    async fn prepare_observation(
+        &self,
+        epoch: u64,
+        id: &str,
+        kind: Observation,
+    ) -> Result<Evidence> {
+        let _gate = self.busy.try_lock()?;
+        self.check(epoch)?;
+        let _lock = self.phone.lock()?;
+        ensure!(self.phone.foreground().await? == *id, "应用已切换");
+        if matches!(kind, Observation::VideoFrame) {
+            let f = frames::fresh(&mut self.feed.clone()).await?;
+            let at = f.at;
+            let page = self.recognize(id, f).await?;
+            Ok(Evidence { at, page })
+        } else {
+            let page = self.phone.tree().await?;
+            ensure!(crate::context::root(&page)?.0 == *id, "应用已切换");
+            Ok(Evidence {
+                page,
+                at: Instant::now(),
+            })
+        }
+    }
+
+    async fn local_turn(
+        &self,
+        epoch: u64,
+        plan: crate::live::Plan,
+        evidence: Option<Evidence>,
+    ) -> Result<Value> {
         use crate::live::{MODEL, Plan};
         let start = Instant::now();
         self.agent
@@ -255,6 +367,20 @@ impl Engine {
                 self.mobile(epoch, &json!({"op":"open","app":id})).await?,
             ),
             Plan::Home => ("home", self.mobile(epoch, &json!({"op":"home"})).await?),
+            Plan::Tabs(id) => (
+                "tabs",
+                self.local_tabs(epoch, &id, None, evidence, start).await?,
+            ),
+            Plan::Tab(id, label) => (
+                "tab",
+                self.local_tabs(epoch, &id, Some(label), evidence, start)
+                    .await?,
+            ),
+            Plan::Swipe(id, next) => (
+                "swipe",
+                self.local_swipe(epoch, &id, next, evidence.context("请重读视频画面")?, start)
+                    .await?,
+            ),
             Plan::Current => {
                 self.check(epoch)?;
                 let current = self.environment().await?;
@@ -285,12 +411,118 @@ impl Engine {
         Ok(
             json!({"model":MODEL,"target":text,"answer":text,"agent_ms":elapsed,"verified":r["verified"],"mirror":r["mirror"],
             "events":[{"tool":"iphone","op":op,"bundle":r["bundle"],"app":r["opened"],"verified":r["verified"],"first_ms":0,
-                "dispatch_ms":r["dispatch_ms"],"first_seen_ms":r["first_seen_ms"],"result_ms":elapsed,"target":text}]}),
+                "dispatch_ms":r["dispatch_ms"],"sent_ms":r["sent_ms"],"visible_ms":r["visible_ms"],"noop":r["noop"],"first_seen_ms":r["first_seen_ms"],"result_ms":elapsed,"target":text}]}),
+        )
+    }
+
+    async fn local_tabs(
+        &self,
+        epoch: u64,
+        id: &str,
+        label: Option<String>,
+        evidence: Option<Evidence>,
+        start: Instant,
+    ) -> Result<Value> {
+        let _gate = self.busy.lock().await;
+        self.check(epoch)?;
+        let _lock = self.phone.lock()?;
+        self.phone.unlocked().await?;
+        ensure!(self.phone.foreground().await? == id, "应用已切换，未操作");
+        let freshness = Duration::from_millis(if label.is_some() { 215 } else { 550 });
+        let raw = match evidence {
+            Some(e) if e.at.elapsed() < freshness => e.page,
+            _ => self.phone.tree().await?,
+        };
+        ensure!(crate::context::root(&raw)?.0 == id, "应用已切换，未操作");
+        let apps = self.catalog.snapshot(&self.phone, &self.profiles);
+        let profile = apps.iter().find(|p| p.bundle == id).context("底栏已变化")?;
+        let op = label
+            .map(|s| Action::VisibleTab(s.to_lowercase().replace(' ', "")))
+            .unwrap_or(Action::Options);
+        let mut result = self
+            .navigate(profile, op, Ok(raw), ms(start), epoch, start)
+            .await?;
+        result["bundle"] = json!(id);
+        result["dispatch_ms"] = result["ack_ms"].clone();
+        Ok(result)
+    }
+
+    async fn local_swipe(
+        &self,
+        epoch: u64,
+        id: &str,
+        next: bool,
+        before: Evidence,
+        start: Instant,
+    ) -> Result<Value> {
+        use crate::phone::Gesture;
+        let _gate = self.busy.lock().await;
+        self.check(epoch)?;
+        let lock = self.phone.lock()?;
+        self.phone.unlocked().await?;
+        ensure!(self.phone.foreground().await? == id, "应用已切换，未翻页");
+        // A cold Vision worker may finish after the captured frame expired.
+        // Refresh the observation in that case. No gesture has been sent yet.
+        let before = if before.at.elapsed() >= Duration::from_millis(850) {
+            let frame = frames::fresh(&mut self.feed.clone()).await?;
+            let at = frame.at;
+            let page = self.recognize(id, frame).await?;
+            ensure!(
+                at.elapsed() < Duration::from_millis(850) && crate::transition::feed(&page),
+                "未能确认视频画面，未翻页"
+            );
+            Evidence { at, page }
+        } else {
+            before
+        };
+        self.check(epoch)?;
+        let gesture = if next {
+            Gesture::Flick(450, 750, 250, 145)
+        } else {
+            Gesture::Flick(450, 250, 750, 145)
+        };
+        let label = if next {
+            "下一个视频"
+        } else {
+            "上一个视频"
+        };
+        let sent = ms(start);
+        let request = self.phone.gesture(lock, id.into(), gesture);
+        tokio::pin!(request);
+        let mut stop = self.agent.cancellation();
+        self.check(epoch)?;
+        tokio::select! {
+            biased;
+            _=stop.changed()=>anyhow::bail!("手势已中断，请核对画面"),
+            ack=&mut request=>ack.context("手势结果未知，请先查看画面，勿重复操作")?
+        }
+        let dispatch = ms(start);
+        self.check(epoch)?;
+        self.agent.switching(epoch, "手势已下发，正在核对视频");
+        let mut verified = false;
+        if let Ok(_lock) = self.phone.lock() {
+            // A transitional frame can still contain the previous caption.
+            // Observe newer frames only, never send the gesture again.
+            let verify = async {
+                loop {
+                    self.check(epoch)?;
+                    let after = self.screen(id).await?;
+                    if crate::transition::changed(&before.page, &after) {
+                        return Ok::<_, anyhow::Error>(true);
+                    }
+                }
+            };
+            verified = matches!(
+                tokio::time::timeout(Duration::from_millis(1150), verify).await,
+                Ok(Ok(true))
+            );
+        }
+        Ok(
+            json!({"bundle":id,"sent_ms":sent,"dispatch_ms":dispatch,"verified":verified,"target":if verified{format!("已切换到{label}")}else{"已滑动一次，未能确认视频切换".into()}}),
         )
     }
 
     async fn screen(&self, id: &str) -> Result<Value> {
-        use base64::{Engine as _, engine::general_purpose::STANDARD};
         let mut feed = self.feed.clone();
         feed.wake();
         let previous = feed.rx.borrow().as_ref().map(|f| f.seq);
@@ -298,6 +530,10 @@ impl Engine {
             Some(seq) => frames::newer(&mut feed, seq).await?,
             None => frames::fresh(&mut feed).await?,
         };
+        self.recognize(id, f).await
+    }
+    async fn recognize(&self, id: &str, f: frames::Frame) -> Result<Value> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
         self.phone.permit()?;
         let mut r = self
             .vision
@@ -305,6 +541,7 @@ impl Engine {
             .await?;
         ensure!(self.phone.foreground().await? == id, "画面已切换，请重读");
         r["bundle"] = json!(id);
+        r["seq"] = json!(f.seq);
         Ok(r)
     }
     pub(crate) async fn mobile(&self, epoch: u64, call: &Value) -> Result<Value> {
@@ -333,10 +570,7 @@ impl Engine {
         if !matches!(op, "open" | "home") {
             use crate::phone::Gesture;
             let id = self.phone.foreground().await?;
-            let video = matches!(
-                id.as_str(),
-                "com.zhiliaoapp.musically" | "com.ss.iphone.ugc.Aweme"
-            );
+            let video = animated_feed(&id);
             if op == "screen" || (video && matches!(op, "show" | "current" | "read" | "tabs")) {
                 let mut r = self.screen(&id).await?;
                 if op == "show" {

@@ -4,11 +4,7 @@ use crate::engine::Engine;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
-    path::PathBuf,
-    process::Stdio,
-    sync::atomic::Ordering,
-    time::{Duration, Instant},
+    collections::HashMap, path::PathBuf, process::Stdio, sync::atomic::Ordering, time::Instant,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -199,7 +195,7 @@ impl Chat {
             thread: String::new(),
             model: model(),
         };
-        c.request("initialize",json!({"clientInfo":{"name":"sidehand","title":"搭手","version":"0.7.0"},"capabilities":{"experimentalApi":true}})).await?;
+        c.request("initialize",json!({"clientInfo":{"name":"sidehand","title":"搭手","version":"0.8.0"},"capabilities":{"experimentalApi":true}})).await?;
         c.pipe.send(json!({"method":"initialized"})).await?;
         let start=c.request("thread/start",json!({"ephemeral":true,"environments":[],"model":c.model,"serviceTier":tier(),"approvalPolicy":"never","sandbox":"read-only","baseInstructions":INSTRUCTIONS,"dynamicTools":registry()})).await?;
         c.thread = start["thread"]["id"].as_str().context("无会话")?.into();
@@ -235,6 +231,9 @@ impl Default for Agent {
     }
 }
 impl Agent {
+    pub(crate) fn cancellation(&self) -> watch::Receiver<u64> {
+        self.stop.subscribe()
+    }
     pub fn interrupt(&self, epoch: u64) {
         self.stop.send_if_modified(|n| {
             if *n < epoch {
@@ -529,14 +528,6 @@ fn label(v: &Value) -> String {
         .into()
 }
 impl Engine {
-    pub(crate) async fn agent_context(&self) -> Result<Value> {
-        let mac = tokio::time::timeout(Duration::from_millis(180), self.desktop.run("front"));
-        let phone = tokio::time::timeout(Duration::from_millis(70), self.environment());
-        let (a, b) = tokio::join!(mac, phone);
-        Ok(
-            json!({"mac":a.ok().and_then(Result::ok).map(|v|v["target"].clone()),"iphone":b.ok().and_then(Result::ok).map(|v|v["phone"].clone())}),
-        )
-    }
     async fn computer(&self, args: &Value) -> Result<Value> {
         let arg = args["arg"].as_str().unwrap_or_default();
         let op = args["op"].as_str().context("缺少电脑操作")?;

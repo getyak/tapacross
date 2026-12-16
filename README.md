@@ -6,7 +6,7 @@ A Rust runtime for voice-driven automation on macOS and a USB-connected iPhone. 
 
 ## Build
 
-Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.7.0 was tested with Codex CLI 0.163.0.
+Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.8.0 was tested with Codex CLI 0.163.0.
 
 ```sh
 git clone https://github.com/getyak/tapacross.git
@@ -54,9 +54,9 @@ Rust / Axum + Tokio
 
 ### Turn lifecycle
 
-1. **Prepare.** The [native audio gate](native/Audio.swift) processes 32 ms frames. Voice onset renews the local USB frame lease. Three quiet frames (96 ms) start speculative ASR. The original endpoint remains at 320 or 512 ms of silence. The [engine](src/engine.rs) runs recognition, endpoint confirmation, and foreground app discovery concurrently.
+1. **Prepare.** The [native audio gate](native/Audio.swift) processes 32 ms frames. Voice onset renews the local USB frame lease and sends an asynchronous warm-up hint to SenseVoice. The server skips hints when busy, recently active or under elevated memory pressure. Three quiet frames (96 ms) start speculative ASR. The original endpoint remains at 320 or 512 ms of silence. The [engine](src/engine.rs) runs recognition, endpoint confirmation, and foreground app discovery concurrently.
 2. **Commit.** Resumed speech cancels the provisional request. Only a confirmation with the matching request ID releases the transcript. Long utterances span several recognition windows and produce one model request. The default [SenseVoice configuration](scripts/sensevoice.py) expects 16 kHz mono PCM16 and recognizes Mandarin.
-3. **Select.** The [local router](src/live.rs) can overlap two single-token predictions with the silence window. One selects a tool, the other checks its scope with a different prompt. Both share a model and use separate prefix caches. App mentions bind to an unambiguous entry in the device catalog. Examples in the prompts guide inference. No transcript triggers a tool by string comparison. The local subset covers launch, home, current app and mirror visibility. Scores are heuristics. Correlated errors remain possible.
+3. **Select.** The [local router](src/live.rs) batches up to four single-token predictions during the silence window. A general tool selector and a surface-specific selector each have a separate verification prompt. Seven cached prefixes share one local model. A latency target never decides whether an utterance is a valid command. App mentions bind to an unambiguous entry in the device catalog. Examples in the prompts guide inference. No transcript triggers a tool by string comparison. The local subset covers launch, home, current app, mirror visibility, profiled tab bars and evidence-backed video swipes. Scores are heuristics. Correlated errors remain possible.
 4. **Dispatch.** Confirmed local actions use the same device checks as other phone tools. The next general turn gets the last local request and result. On disagreement, timeout or unsupported intent, the [agent loop](src/agent.rs) sends the transcript, foreground context, and possible installed app names to an ephemeral model thread. It caches completed tool results by call ID within the turn. Repeating the same call ID returns the cached result. A fresh ID can still repeat an action.
 5. **Interrupt.** Stop or a newer committed turn advances the controller epoch. The previous turn loses permission to publish progress or dispatch further steps. An action already sent to the OS can still complete.
 
@@ -65,6 +65,12 @@ Rust / Axum + Tokio
 [Skydive](https://openai.com/index/meet-skydive/) overlaps audio, video and actions in the model. Its published visual reaction test measures seeing a change and clicking. [Freefall](https://github.com/walidboulanouar/freefall/blob/307266048d244255a2cdff363296aaa06a07025c/src/freefall/live/agent.py#L271-L398) runs audio, frame and event loops concurrently, sends changed regions when supported and tracks asynchronous tools by call ID. Its [step 9 fixture](https://github.com/walidboulanouar/freefall/blob/307266048d244255a2cdff363296aaa06a07025c/benchmarks/speed-step9-after.json) uses a simulated planner.
 
 TapAcross keeps audio and frame processing on the Mac. It uses the endpoint window to prepare a candidate, then dispatches after confirmation. For a warm launch, time to acknowledgment is approximately the larger of the silence window and the preparation path, plus device checks and activation. The preparation path includes 96 ms of silence, ASR and batched tool selection. Exclusive foreground confirmation can outlast both. A delayed foreground gets a slower read-only reconciliation pass, including when the activation response was lost. A subsequent tap still requires its own checks.
+
+### Parallel observations
+
+The engine reads foreground identity alongside speech recognition. A native app with a tab profile can provide a provisional accessibility snapshot while speech and model work continue. The engine checks the foreground again at commit. It discards expired snapshots and rejects missing or ambiguous controls. It never taps on a provisional turn.
+
+On TikTok and Douyin, local Vision OCR starts as soon as the phone identifies the foreground app, overlapping recognition and routing. Other apps request OCR on demand. For a short-video swipe, the model must agree on the direction and a [local frame check](src/transition.rs) must find navigation, a caption and a vertical interaction rail. OCR works in viewport-relative coordinates. The engine refreshes stale evidence before sending a single gesture. It checks newer frames for changed content, matching navigation and a consistent app identity. If the evidence stays ambiguous, the receipt reports an unconfirmed gesture. This heuristic can miss videos from the same creator, sparse captions and uncommon layouts.
 
 ### Application resolution
 
@@ -154,6 +160,28 @@ python3 scripts/live-bench.py "$PHRASE" "$EXPECTED_BUNDLE" --runs 10
 
 Times start at the end of the last voiced 32 ms frame. `ack` includes the WDA activation response. `seen` is the first active list containing the destination. `changed` is the receipt time of the first USB frame whose center region differs from the pre-command baseline by more than 10 mean absolute grayscale levels. Animation alone can cross this threshold. `verified` requires the target as the only foreground app and receipt of the final reply. The driver independently checks the bundle again. These measurements exclude microphone hardware, speech duration and feed playback readiness.
 
+For a read-only tab test, pass a phrase asking for the visible labels. For a tab change, first select a different tab on the test device. Supply the expected label as a substring. A swipe test requires a foreground feed. Navigation tests leave the selected tab or video in place. Each run records incomplete verification and stops on an unexpected outcome.
+
+```sh
+python3 scripts/live-bench.py "$LIST_TABS" com.apple.mobiletimer --op tabs --expect "$LABEL"
+python3 scripts/live-bench.py "$SWITCH_TAB" com.apple.mobiletimer --op tab --expect "$LABEL"
+python3 scripts/live-bench.py "$NEXT_VIDEO" "$FEED_BUNDLE" --op swipe
+```
+
+### Physical iPhone, 0.8.0
+
+#### Clock, builds 18 and 20
+
+The [navigation trace](benchmarks/iphone-navigation-080.json) covers two spoken Clock tab queries and three changes of selection per build. In build 20, queries returned verified names in 539 and 532 ms. The three selected-tab highlights appeared after 624, 594 and 848 ms. Final replies arrived after 852, 855 and 1,116 ms. Each figure includes endpoint detection using replayed speech. Typed requests exclude it.
+
+A repeated request for the ordered tab labels took 275 ms on build 18, 324 ms on build 20 and 14,911 ms on 0.7.0. The older build made a cloud model turn. The newer build checked the native controls and returned their labels directly. The general model path can still take several seconds. Timing samples from a single device cannot establish tail latency.
+
+#### Douyin, builds 18 through 20
+
+The trace retains unconfirmed trials. In build 18, a swipe to a live card took 3,757 ms to enter the gesture handler. The new card lacked the interaction rail. In build 19, OCR ran alongside speech and model work. The gesture handler started at 770 ms but the new rail had moved by 4.7% of the viewport height. Neither trial passed verification. The two trials had different ASR and model latencies, so the difference cannot be attributed to OCR scheduling alone.
+
+Build 20 also checks for uniform movement across at least three controls with completely different values. The same foreground, stable navigation, a newer frame and changed captions are still required. On a warm reverse and forward pass between the same two items, the gesture handler started at 460 and 500 ms. WDA acknowledged at 958 and 988 ms. Verified replies arrived at 1,337 and 1,386 ms. Gesture start excludes WDA setup and rendering. These samples do not measure playback continuity or validate TikTok.
+
 ### Physical iPhone, 0.7.0 build 16
 
 [Raw measurements](benchmarks/iphone-launch-070.json) from one Apple M3 host, the same USB phone and a warm local router. Each destination used one repeated synthetic Mandarin instruction. All ten transitions reached the expected foreground. Nine first-frame changes occurred within one second. These samples measure repeated launches, not intent accuracy on unseen speech.
@@ -205,7 +233,7 @@ swiftc native/Canvas.swift tests/Pages.swift -o target/pagecheck
 target/pagecheck
 ```
 
-Run `python3 tests/late-foreground.py` after a release build to simulate a delayed transition and a lost activation acknowledgment with isolated local stubs. Both cases must issue exactly one activation request. With a running three-slot server, set `SIDEHAND_LIVE_SOCKET` to its socket path and run `cargo test --locked live::tests::real_router -- --ignored` for the model regression suite.
+Run `python3 tests/late-foreground.py` after a release build to simulate a delayed transition and a lost activation acknowledgment with isolated local stubs. Both cases must issue exactly one activation request. With a running seven-slot server, set `SIDEHAND_LIVE_SOCKET` to its socket path and run `cargo test --locked live::tests::real_ -- --ignored --test-threads=1` for the model regression suite.
 
 The optional integration tests require the dependencies installed above. The speech fixtures use FFmpeg and the macOS Tingting voice. The Chrome test brings a temporary profile to the foreground and checks that inactive tabs and input values stay out of the page snapshot.
 

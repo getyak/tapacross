@@ -1,14 +1,19 @@
 """Targeted offline model checks, no microphone access or live commands."""
+import http.client
 import io
+import json
 import subprocess
 import sys
 import tempfile
+import threading
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+import sensevoice
 from sensevoice import transcribe
 
 def recognize(x):
@@ -31,3 +36,34 @@ with tempfile.TemporaryDirectory() as folder:
     assert not recognize(np.random.default_rng(10).standard_normal(20000)*.01)
     assert not recognize(.05*np.sin(2*np.pi*440*np.arange(20000)/16000))
     print('Speech OK • quiet and normal transcripts agree, silence, hum and steady noise ignored')
+
+# Bind only a temporary loopback port. An idle hint must neither expose a
+# synthetic transcript nor block behind another inference or run twice.
+def warm(**headers):
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+    try:
+        conn.request("POST", "/warm", headers=headers)
+        response = conn.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        conn.close()
+
+with sensevoice.ThreadingHTTPServer(("127.0.0.1", 0), sensevoice.Handler) as server:
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        sensevoice.last_decode = float("-inf")
+        with patch.object(sensevoice, "memory_available", return_value=False):
+            assert warm() == (200, {"warmed": False})
+        with patch.object(sensevoice, "memory_available", return_value=True):
+            with sensevoice.mutex:
+                assert warm() == (200, {"warmed": False})
+            assert warm(Origin="https://example.invalid") == (400, {})
+            assert warm() == (200, {"warmed": True})
+            assert warm() == (200, {"warmed": False})
+            assert recognize(sample*.9) == normal
+            assert warm() == (200, {"warmed": False})
+    finally:
+        server.shutdown()
+        worker.join()
+print("ASR warm-up OK • busy, stale, duplicate and untrusted hints handled")

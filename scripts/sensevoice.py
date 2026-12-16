@@ -1,8 +1,10 @@
 """One offline SenseVoice session, private to this computer. No request logs."""
+import ctypes
 import io
 import json
 import os
 import sys
+import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
@@ -17,14 +19,53 @@ engine = sherpa_onnx.OfflineRecognizer.from_sense_voice(
     num_threads=3, provider="cpu", language="zh", use_itn=False,
 )
 
-mutex=Lock()
+mutex = Lock()
+last_decode = float("-inf")
+# Voice onset and UI hints can coincide. Never queue maintenance work behind speech.
+WARM_IDLE_SECONDS = 4.0
+
+def _run_locked(stream):
+    global last_decode
+    engine.decode_stream(stream)
+    last_decode = time.monotonic()
 
 def decode(samples):
     stream=engine.create_stream()
     stream.accept_waveform(16000,samples)
     with mutex:
-        engine.decode_stream(stream)
+        _run_locked(stream)
     return stream.result.text.strip()
+
+def memory_available():
+    # A speculative page-in can block a real decode for seconds under swap
+    # pressure. Only warm on Darwin's normal pressure signal. Missing telemetry
+    # disables the hint, never the actual transcription.
+    if sys.platform != "darwin":
+        return False
+    try:
+        level = ctypes.c_int()
+        size = ctypes.c_size_t(ctypes.sizeof(level))
+        rc = ctypes.CDLL(None).sysctlbyname(
+            b"kern.memorystatus_vm_pressure_level", ctypes.byref(level),
+            ctypes.byref(size), None, 0
+        )
+        return rc == 0 and level.value == 1
+    except (AttributeError, OSError):
+        return False
+
+def warm_if_idle():
+    """Touch the same model pages while the user is still speaking."""
+    if not memory_available() or not mutex.acquire(blocking=False):
+        return False
+    try:
+        if time.monotonic() - last_decode < WARM_IDLE_SECONDS:
+            return False
+        stream = engine.create_stream()
+        stream.accept_waveform(16000, np.zeros(3200, dtype=np.float32))
+        _run_locked(stream)
+        return True
+    finally:
+        mutex.release()
 
 def transcribe(data):
     with wave.open(io.BytesIO(data), "rb") as wav:
@@ -79,8 +120,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.reply(200,{"engine":"sensevoice"})
     def do_POST(self):
-        size=int(self.headers.get("Content-Length",0))
-        if self.path!="/inference" or self.headers.get_content_type()!="audio/wav" or not 44<=size<=512000 or self.headers.get("Origin"):
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            size = -1
+        if self.headers.get("Transfer-Encoding") or "Origin" in self.headers:
+            self.close_connection = True
+            self.reply(400, {})
+            return
+        if self.path == "/warm" and size == 0:
+            try:
+                self.reply(200, {"warmed": warm_if_idle()})
+            except RuntimeError:
+                self.reply(503, {})
+            return
+        if self.path!="/inference" or self.headers.get_content_type()!="audio/wav" or not 44<=size<=512000:
             self.close_connection=True
             self.reply(400,{})
             return

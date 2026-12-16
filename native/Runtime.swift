@@ -34,7 +34,7 @@ final class Runtime {
     try launch(
       URL(fileURLWithPath: binary),
       [
-        "-m", model.path, "--host", socket, "-np", "3", "-c", "6144", "-t", "3",
+        "-m", model.path, "--host", socket, "-np", "7", "-c", "7168", "-b", "256", "-ub", "128", "-t", "3",
         "-ngl", "99", "--no-webui", "--log-disable", "-cram", "0",
       ], env)
     return socket

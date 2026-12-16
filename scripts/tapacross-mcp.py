@@ -104,7 +104,7 @@ def respond(request):
     params = request.get("params", {})
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
-                "capabilities": {"tools": {}}, "serverInfo": {"name": "tapacross", "version": "0.7.0"}}
+                "capabilities": {"tools": {}}, "serverInfo": {"name": "tapacross", "version": "0.8.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":

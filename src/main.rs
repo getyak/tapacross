@@ -7,6 +7,7 @@ mod intent;
 mod live;
 mod mac;
 mod phone;
+mod transition;
 mod video;
 mod web;
 mod workspace;

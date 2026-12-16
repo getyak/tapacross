@@ -122,6 +122,12 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      .route("/api/context",post(|State(e):App|async move{output(e.environment().await)}))
      .route("/api/warm",post(|State(e):App|async move{
          if e.phone.permit().is_ok(){e.feed.wake();}
+         let phone=e.phone.clone();
+         tokio::spawn(async move{
+             if phone.sensevoice().await.unwrap_or(false){
+                 let _=phone.http.post("http://127.0.0.1:18281/warm").send().await;
+             }
+         });
          StatusCode::NO_CONTENT
      }))
      .route("/api/info",post(|State(e):App|async move{
