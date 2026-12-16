@@ -20,6 +20,9 @@ final class Speech {
     return Self.wav(samples)
   }
   var onVoice: (() -> Void)?
+  var onSpeechStart: (() -> Void)?
+  var onPCM: (([Int16]) -> Void)?
+  private var streaming = false
   var onSection: ((Data) -> Void)?
   var onChunk: ((Data, String) -> Void)?
   var end: ((String, Bool, Double) -> Void)?
@@ -67,6 +70,7 @@ final class Speech {
       audio.stop()
       audio.inputNode.removeTap(onBus: 0)
     }
+    streaming = false
     started = false
     manual = false
     overflow = false
@@ -113,6 +117,15 @@ final class Speech {
         ticket = nil
       }
     }
+    // Include the onset ring once. Do not stream idle room audio or duplicate
+    // the quiet tail after a provisional commit. Resumption starts a new part.
+    if !streaming, voiced >= 4 {
+      streaming = true
+      onSpeechStart?()
+      onPCM?(samples)
+    } else if streaming && ticket == nil {
+      onPCM?(block)
+    }
     // Longer phrases often have pauses between devices. Speculate on
     // the last syllable, but keep the entire buffer until confirmation.
     let long = samples.count / 512 - quiet >= 48
@@ -141,6 +154,7 @@ final class Speech {
       samples.removeAll()
       quiet = 0
       speaking = false
+      streaming = false
       onset = 0
       voiced = 0
     }

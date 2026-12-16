@@ -39,6 +39,8 @@ async fn guard(req: Request, next: Next) -> Response {
 #[derive(Deserialize)]
 struct Text {
     text: String,
+    #[serde(default)]
+    early: bool,
 }
 type App = State<Arc<Engine>>;
 fn output(r: anyhow::Result<serde_json::Value>) -> Response {
@@ -136,10 +138,28 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      }))
      .route("/api/stop",post(|State(e):App|async move{e.workspace.cancel();Json(json!({"stopped":true,"epoch":e.stop()}))}))
      .route("/api/text",post(|State(e):App,Json(t):Json<Text>|async move{output(e.run(t.text,None).await)}))
+     .route("/api/live/preview/{turn}",post(|State(e):App,Path(turn):Path<String>,Json(t):Json<Text>|async move{
+        output(e.preview(turn,t.text).await)
+     }))
+     .route("/api/live/prepare/{turn}/{id}",post(|State(e):App,Path((turn,id)):Path<(String,String)>,b:Bytes|async move{
+        let result=async {
+            let rx=e.pending.begin(id.clone())?;
+            let outcome=e.live_audio(turn,&id,b.to_vec(),rx).await;
+            e.pending.finish(&id,false);
+            outcome
+        }.await;
+        output(result)
+     }))
+     .route("/api/live/agree/{turn}/{id}",post(|State(e):App,Path((turn,id)):Path<(String,String)>,Json(t):Json<Text>|async move{
+        Json(json!({"agreed":e.agrees(turn,&id,t.text).await}))
+     }))
+     .route("/api/live/final/{id}",post(|State(e):App,Path(id):Path<String>,Json(t):Json<Text>|async move{
+        Json(json!({"accepted":e.pending.transcript(&id,t.text,t.early)}))
+     }))
      .route("/api/prepare/{id}",post(|State(e):App,Path(id):Path<String>,b:Bytes|async move{
         let result=async {
             let rx=e.pending.begin(id.clone())?;
-            let outcome=e.process(String::new(),Some(b.to_vec()),Some(rx)).await;
+            let outcome=e.process(String::new(),Some(b.to_vec()),Some(rx),None).await;
             e.pending.finish(&id,false);
             outcome
         }.await;

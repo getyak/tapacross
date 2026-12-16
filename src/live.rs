@@ -16,7 +16,7 @@ const PROMPTS: [&str; 7] = [
     include_str!("feed_check.txt"),
 ];
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum Plan {
     Open(String),
     Show,

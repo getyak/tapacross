@@ -50,8 +50,38 @@ quietMic.started = true
 var quietCommits = 0
 quietMic.end = { _, confirm, _ in if confirm { quietCommits += 1 } }
 for value in [Int16](repeating: 5, count: 65) + [Int16](repeating: 61, count: 18)
-  + [Int16](repeating: 5, count: 12) {
+  + [Int16](repeating: 5, count: 12)
+{
   quietMic.feed([Int16](repeating: value, count: 512))
 }
 precondition(quietCommits == 1)
 print("Quiet microphone OK • one turn after room calibration")
+
+let liveMic = Speech()
+liveMic.started = true
+var starts = 0
+var sends = 0
+var segments = 0
+var confirms = 0
+liveMic.onSpeechStart = { starts += 1 }
+liveMic.onPCM = { sends += $0.count }
+liveMic.onChunk = { _, _ in segments += 1 }
+liveMic.end = { _, confirm, _ in if confirm { confirms += 1 } }
+func liveFrames(_ count: Int, _ value: Int16) {
+  for _ in 0..<count { liveMic.feed([Int16](repeating: value, count: 512)) }
+}
+liveFrames(30, 0)
+precondition(starts == 0 && sends == 0)
+liveFrames(20, 880)
+precondition(starts == 1 && sends > 0 && confirms == 0)
+liveFrames(3, 0)
+let beforePause = sends
+liveFrames(6, 0)
+precondition(sends == beforePause && segments == 1 && confirms == 0)
+liveFrames(18, 900)
+liveFrames(20, 0)
+precondition(starts == 1 && segments == 2 && confirms == 1 && sends - beforePause == 21 * 512)
+liveMic.stop()
+liveFrames(10, 900)
+precondition(starts == 1)
+print("Streaming gate OK • voice onset, one pre-roll, resumption, silence, stop")

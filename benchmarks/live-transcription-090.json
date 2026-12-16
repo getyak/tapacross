@@ -1,0 +1,42 @@
+{
+  "build": 22,
+  "units": "ms",
+  "mode": "Synthetic Tingting PCM, Swift audio gate and WebSocket client, real OpenAI API, installed Rust engine, physical iPhone Clock",
+  "scope": "One session. The harness sent drafts without the overlay's 65 ms debounce. No microphone or overlay render timing. Verification is relative to the last voiced frame. First partial and preview are relative to the clip start.",
+  "model": "gpt-live-transcribe",
+  "delay": "minimal",
+  "session_ready": 4642,
+  "trials": [
+    {
+      "request": "list Clock tabs",
+      "first_partial": 782,
+      "first_tab_preview": 2081,
+      "last_voiced": 3650,
+      "preview_lead": 1569,
+      "early_agreement": true,
+      "verified": 1339
+    },
+    {
+      "request": "switch to Stopwatch",
+      "first_partial": 788,
+      "final_after_speech": 1106,
+      "verified": null,
+      "outcome": "Short Mandarin imperative misheard. The test harness rejected the mismatched transcript before execution. The harness whitelist is not part of the app."
+    },
+    {
+      "request": "switch to World Clock",
+      "first_partial": 787,
+      "early_agreement": false,
+      "verified": 2059,
+      "outcome": "Already selected. No tap required."
+    }
+  ],
+  "separate_device_replay": {
+    "local_stopwatch_verified_after_speech": 809,
+    "world_clock_source": "Replay of matching cloud text and audio with a fresh ticket. Excludes network and speech.",
+    "world_clock_visible_from_local_action_start": 286,
+    "world_clock_verified_from_local_action_start": 512,
+    "duplicate_rejected": true
+  },
+  "injected_cases_passed": ["cancel", "local fallback", "late preview", "corrected transcript", "duplicate rejection"]
+}

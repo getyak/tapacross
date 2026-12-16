@@ -195,7 +195,7 @@ impl Chat {
             thread: String::new(),
             model: model(),
         };
-        c.request("initialize",json!({"clientInfo":{"name":"sidehand","title":"搭手","version":"0.8.0"},"capabilities":{"experimentalApi":true}})).await?;
+        c.request("initialize",json!({"clientInfo":{"name":"sidehand","title":"搭手","version":"0.9.0"},"capabilities":{"experimentalApi":true}})).await?;
         c.pipe.send(json!({"method":"initialized"})).await?;
         let start=c.request("thread/start",json!({"ephemeral":true,"environments":[],"model":c.model,"serviceTier":tier(),"approvalPolicy":"never","sandbox":"read-only","baseInstructions":INSTRUCTIONS,"dynamicTools":registry()})).await?;
         c.thread = start["thread"]["id"].as_str().context("无会话")?.into();

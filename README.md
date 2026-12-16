@@ -1,12 +1,12 @@
 # TapAcross
 
-A Rust runtime for voice-driven automation on macOS and a USB-connected iPhone. A Swift client captures audio, a local speech server transcribes it, and a persistent Codex app-server session selects tools. An optional local model handles short iPhone requests.
+A Rust runtime for voice-driven automation on macOS and a USB-connected iPhone. An AppKit client streams speech to OpenAI or uses local SenseVoice. A persistent Codex app-server session selects tools. An optional local model handles short iPhone requests.
 
 [Build](#build) | [Architecture](#architecture) | [Tool interfaces](#tool-interfaces) | [Latency](#latency) | [Roadmap](#roadmap) | [Tests](#tests)
 
 ## Build
 
-Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.8.0 was tested with Codex CLI 0.163.0.
+Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.9.0 was tested with Codex CLI 0.163.0.
 
 ```sh
 git clone https://github.com/getyak/tapacross.git
@@ -35,6 +35,7 @@ To run the web console instead, quit the native app and run `./scripts/start.sh`
 
 ```text
 Swift / AppKit or web client
+       |-- native continuous mode --> OpenAI Realtime transcription (optional)
        |  HTTP on 127.0.0.1:18280
        v
 Rust / Axum + Tokio
@@ -52,10 +53,21 @@ Rust / Axum + Tokio
                                   devicectl <--> iOS companion
 ```
 
+### Streaming speech on macOS
+
+Use the menu bar's OpenAI transcription settings to store a project API key in the login Keychain (service `local.sidehand.openai`, account `transcription`). Select local-only recognition to disable streaming without removing the key. Without a key, recognition is local. Manual recording and the web console always use local ASR. The API key is separate from Codex sign-in. For automated first-time provisioning the signed binary accepts the key on standard input with `--configure-transcription`. It will not overwrite an existing item. Use the menu for replacement and removal.
+
+The [native client](native/LiveTranscription.swift) opens an ephemeral [Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription) WebSocket when continuous listening starts. It streams detected speech with a short onset buffer as 24 kHz mono PCM16. It requests `gpt-live-transcribe`, `minimal` delay and English and Mandarin hints. The `TranscriptionKeywords` user defaults array overrides the bundled product names. Browser tabs and app inventories are never included in the transcription hints. API audio incurs usage charges. Stop closes the socket.
+
+- Deltas update the overlay. The engine can inspect foreground identity, read a native tab bar, warm the mirror and prepare a local plan during speech.
+- A short silence commits a transcription segment. Resuming speech withdraws the provisional action ticket. Multiple parts are joined in commit order using server item IDs. A single local endpoint releases the whole turn.
+- After endpoint confirmation, an uninterrupted turn can use an early local plan when the streaming draft and full offline recognition agree. The engine checks the utterance, text, catalog, foreground and epoch again. A stale early plan cannot enter the general agent. Only the first result consumes the ticket.
+- A disconnect or a missing final after 2.5 seconds falls back to the local transcript. A new utterance can also close an outstanding stream and release the previous confirmed turn through local recognition. Local recognition can miss mixed-language terms. Correlated recognition errors remain possible.
+
 ### Turn lifecycle
 
-1. **Prepare.** The [native audio gate](native/Audio.swift) processes 32 ms frames. Voice onset renews the local USB frame lease and sends an asynchronous warm-up hint to SenseVoice. The server skips hints when busy, recently active or under elevated memory pressure. Three quiet frames (96 ms) start speculative ASR. The original endpoint remains at 320 or 512 ms of silence. The [engine](src/engine.rs) runs recognition, endpoint confirmation, and foreground app discovery concurrently.
-2. **Commit.** Resumed speech cancels the provisional request. Only a confirmation with the matching request ID releases the transcript. Long utterances span several recognition windows and produce one model request. The default [SenseVoice configuration](scripts/sensevoice.py) expects 16 kHz mono PCM16 and recognizes Mandarin.
+1. **Prepare.** The [native audio gate](native/Audio.swift) processes 32 ms frames. Voice onset renews the local USB frame lease and sends an asynchronous warm-up hint to SenseVoice. The server skips hints when busy, recently active or under elevated memory pressure. Three quiet frames (96 ms) start speculative ASR. The original endpoint remains at 320 or 512 ms of silence. In local mode the [engine](src/engine.rs) runs recognition, endpoint confirmation and foreground app discovery concurrently.
+2. **Commit.** Resumed speech cancels the provisional request. Only a confirmation with the matching request ID releases the transcript. Long utterances can span several recognition windows with one action ticket at the end. The default [SenseVoice configuration](scripts/sensevoice.py) expects 16 kHz mono PCM16 and recognizes Mandarin.
 3. **Select.** The [local router](src/live.rs) batches up to four single-token predictions during the silence window. A general tool selector and a surface-specific selector each have a separate verification prompt. Seven cached prefixes share one local model. A latency target never decides whether an utterance is a valid command. App mentions bind to an unambiguous entry in the device catalog. Examples in the prompts guide inference. No transcript triggers a tool by string comparison. The local subset covers launch, home, current app, mirror visibility, profiled tab bars and evidence-backed video swipes. Scores are heuristics. Correlated errors remain possible.
 4. **Dispatch.** Confirmed local actions use the same device checks as other phone tools. The next general turn gets the last local request and result. On disagreement, timeout or unsupported intent, the [agent loop](src/agent.rs) sends the transcript, foreground context, and possible installed app names to an ephemeral model thread. It caches completed tool results by call ID within the turn. Repeating the same call ID returns the cached result. A fresh ID can still repeat an action.
 5. **Interrupt.** Stop or a newer committed turn advances the controller epoch. The previous turn loses permission to publish progress or dispatch further steps. An action already sent to the OS can still complete.
@@ -64,7 +76,7 @@ Rust / Axum + Tokio
 
 [Skydive](https://openai.com/index/meet-skydive/) overlaps audio, video and actions in the model. Its published visual reaction test measures seeing a change and clicking. [Freefall](https://github.com/walidboulanouar/freefall/blob/307266048d244255a2cdff363296aaa06a07025c/src/freefall/live/agent.py#L271-L398) runs audio, frame and event loops concurrently, sends changed regions when supported and tracks asynchronous tools by call ID. Its [step 9 fixture](https://github.com/walidboulanouar/freefall/blob/307266048d244255a2cdff363296aaa06a07025c/benchmarks/speed-step9-after.json) uses a simulated planner.
 
-TapAcross keeps audio and frame processing on the Mac. It uses the endpoint window to prepare a candidate, then dispatches after confirmation. For a warm launch, time to acknowledgment is approximately the larger of the silence window and the preparation path, plus device checks and activation. The preparation path includes 96 ms of silence, ASR and batched tool selection. Exclusive foreground confirmation can outlast both. A delayed foreground gets a slower read-only reconciliation pass, including when the activation response was lost. A subsequent tap still requires its own checks.
+The local path processes audio and frames on the Mac. It uses the endpoint window to prepare a candidate, then dispatches after confirmation. For a warm launch, time to acknowledgment is approximately the larger of the silence window and the preparation path, plus device checks and activation. The preparation path includes 96 ms of silence, ASR and batched tool selection. Exclusive foreground confirmation can outlast both. A delayed foreground gets a slower read-only reconciliation pass, including when the activation response was lost. A subsequent tap still requires its own checks.
 
 ### Parallel observations
 
@@ -140,9 +152,13 @@ curl --noproxy '*' -fsS -X POST http://127.0.0.1:18280/api/status \
 | `/api/voice` | A complete PCM WAV utterance. Bypasses the microphone endpoint detector. |
 | `/api/prepare/{id}` and `/api/end/{id}` | Start provisional recognition and finish it with a matching `confirm` or `cancel` body on a separate request. Use a UUID for `{id}`. |
 | `/api/frame` | Send the last `X-Frame` sequence as `X-After-Frame`. Returns a JPEG, 204 on wait timeout, or 423 when preview access is blocked. |
+| `/api/live/preview/{turn}` | Local read-only preparation for a draft. |
+| `/api/live/prepare/{turn}/{id}` | Hold the audio candidate and decode a fallback while the cloud transcript settles. |
+| `/api/live/agree/{turn}/{id}` | Compare a candidate with the local decode and check that a local plan is available. |
+| `/api/live/final/{id}` | Release a matching ticket once. The original end route still supports cancellation and local fallback. |
 | `/api/stop` | Interrupt the active turn and return the new epoch. |
 
-**Trust boundary.** The [HTTP guard](src/web.rs) checks Host, Origin, and a custom header. Local processes can supply all three. Keep both services on loopback. Audio and JPEG frames stay local. Confirmed transcripts, app names, and requested tool results can reach ChatGPT, including page text, OCR output, and captions. Tools can modify real accounts.
+**Trust boundary.** The [HTTP guard](src/web.rs) checks Host, Origin, and a custom header. Local processes can supply all three. Keep both services on loopback. JPEG frames remain local. Continuous voice with cloud transcription enabled sends speech audio and vocabulary hints to OpenAI. Confirmed transcripts, app names, and requested tool results can reach ChatGPT, including page text, OCR output, and captions. Tools can modify real accounts.
 
 ### MCP over stdio
 
@@ -167,6 +183,10 @@ python3 scripts/live-bench.py "$LIST_TABS" com.apple.mobiletimer --op tabs --exp
 python3 scripts/live-bench.py "$SWITCH_TAB" com.apple.mobiletimer --op tab --expect "$LABEL"
 python3 scripts/live-bench.py "$NEXT_VIDEO" "$FEED_BUNDLE" --op swipe
 ```
+
+### Streaming transcription, 0.9.0 build 22
+
+In a [three-utterance run](benchmarks/live-transcription-090.json), the Swift harness sent synthetic Mandarin speech over one real WebSocket connection and used the installed engine with iPhone Clock. The first tab read finished 1,569 ms before speech ended. The verified reply arrived 1,339 ms after speech ended. One short imperative was misheard and rejected by the harness. The last request targeted an already selected tab. A separate replay tested an actual tab change and duplicate rejection. The trace distinguishes these from live cloud action timings.
 
 ### Physical iPhone, 0.8.0
 
@@ -229,6 +249,8 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 swiftc native/Audio.swift tests/main.swift -o target/gatecheck
 target/gatecheck
+swiftc native/LiveTranscription.swift tests/Live.swift -o target/livecheck
+target/livecheck
 swiftc native/Canvas.swift tests/Pages.swift -o target/pagecheck
 target/pagecheck
 ```

@@ -17,24 +17,86 @@ use tokio::sync::{Mutex, oneshot};
 // A speculative request may read the phone, but only a matching end of
 // utterance can release it. Dropping either end cancels the reservation.
 #[derive(Default)]
-pub struct Pending(std::sync::Mutex<Option<(String, oneshot::Sender<()>)>>);
+pub struct Pending(std::sync::Mutex<Option<Ticket>>);
+pub struct LiveText {
+    text: String,
+    reserved: Option<Draft>,
+}
+struct Ticket {
+    id: String,
+    tx: oneshot::Sender<Option<LiveText>>,
+    offline: Option<String>,
+    approved: Vec<Draft>,
+}
 impl Pending {
-    pub fn begin(&self, id: String) -> Result<oneshot::Receiver<()>> {
+    pub fn begin(&self, id: String) -> Result<oneshot::Receiver<Option<LiveText>>> {
         ensure!(
             id.len() == 36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
             "bad turn id"
         );
         let (tx, rx) = oneshot::channel();
-        *self.0.lock().unwrap() = Some((id, tx));
+        *self.0.lock().unwrap() = Some(Ticket {
+            id,
+            tx,
+            offline: None,
+            approved: Vec::new(),
+        });
         Ok(rx)
     }
     pub fn finish(&self, id: &str, confirm: bool) -> bool {
+        self.release(id, confirm, None)
+    }
+    pub fn transcript(&self, id: &str, text: String, early: bool) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        let reserved = if early {
+            let mut slot = self.0.lock().unwrap();
+            let Some(t) = slot.as_mut().filter(|t| t.id == id) else {
+                return false;
+            };
+            let Some(index) = t.approved.iter().position(|d| d.text == text) else {
+                return false;
+            };
+            Some(t.approved.swap_remove(index))
+        } else {
+            None
+        };
+        self.release(id, true, Some(LiveText { text, reserved }))
+    }
+    fn release(&self, id: &str, confirm: bool, text: Option<LiveText>) -> bool {
         let mut slot = self.0.lock().unwrap();
-        if slot.as_ref().is_some_and(|(key, _)| key == id) {
-            let (_, tx) = slot.take().unwrap();
-            return !confirm || tx.send(()).is_ok();
+        if slot.as_ref().is_some_and(|t| t.id == id) {
+            let tx = slot.take().unwrap().tx;
+            return !confirm || tx.send(text).is_ok();
         }
         false
+    }
+    fn reserve(&self, id: &str, plan: Draft) -> bool {
+        let mut slot = self.0.lock().unwrap();
+        let Some(t) = slot.as_mut().filter(|t| t.id == id) else {
+            return false;
+        };
+        t.approved.retain(|other| other.text != plan.text);
+        t.approved.push(plan);
+        true
+    }
+    fn remember(&self, id: &str, result: &str) {
+        if let Some(t) = self.0.lock().unwrap().as_mut().filter(|t| t.id == id) {
+            t.offline = Some(result.to_owned());
+        }
+    }
+    fn agrees(&self, id: &str, text: &str) -> bool {
+        fn normalized(text: &str) -> String {
+            text.trim().trim_end_matches(['。', '.']).to_lowercase()
+        }
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|t| t.id == id)
+            .and_then(|t| t.offline.as_deref())
+            .is_some_and(|offline| !offline.is_empty() && normalized(offline) == normalized(text))
     }
     fn cancel(&self) {
         self.0.lock().unwrap().take();
@@ -51,7 +113,32 @@ struct Evidence {
     at: Instant,
     page: Value,
 }
+pub(crate) struct Draft {
+    turn: String,
+    text: String,
+    bundle: String,
+    epoch: u64,
+    profiles: Arc<Vec<Profile>>,
+    plan: crate::live::Plan,
+}
+impl Draft {
+    fn matches(
+        &self,
+        turn: &str,
+        text: &str,
+        bundle: &str,
+        epoch: u64,
+        profiles: &Arc<Vec<Profile>>,
+    ) -> bool {
+        self.turn == turn
+            && self.text == text
+            && self.bundle == bundle
+            && self.epoch == epoch
+            && Arc::ptr_eq(&self.profiles, profiles)
+    }
+}
 pub struct Engine {
+    draft: std::sync::Mutex<Option<Draft>>,
     pub(crate) workspace: Arc<crate::workspace::Workspace>,
     pub(crate) live: crate::live::Router,
     pub(crate) last_local: Mutex<Option<Value>>,
@@ -110,11 +197,13 @@ impl Engine {
             busy: Mutex::new(()),
             agent: Default::default(),
             pending: Pending::default(),
+            draft: Default::default(),
             epoch: AtomicU64::new(0),
         }))
     }
     pub fn stop(&self) -> u64 {
         self.pending.cancel();
+        self.draft.lock().unwrap().take();
         self.feed.sleep();
         let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.agent.interrupt(epoch);
@@ -136,6 +225,9 @@ impl Engine {
 
     pub async fn environment(&self) -> Result<Value> {
         ensure!(self.busy.try_lock().is_ok(), "正在操作");
+        self.inspect_foreground().await
+    }
+    async fn inspect_foreground(&self) -> Result<Value> {
         self.phone.unlocked().await?;
         let (id, mut name) = self.phone.active().await?;
         let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
@@ -150,36 +242,172 @@ impl Engine {
     }
 
     pub async fn run(&self, query: String, audio: Option<Vec<u8>>) -> Result<Value> {
-        self.process(query, audio, None).await
+        self.process(query, audio, None, None).await
     }
+    // A provisional transcript can trigger real reads and local model work.
+    // It has no route to the agent, local_turn or a write-capable phone tool.
+    pub async fn preview(&self, turn: String, text: String) -> Result<Value> {
+        use crate::live::Plan;
+        ensure!(turn.len() == 36 && !text.trim().is_empty(), "invalid draft");
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        let phone = self.environment().await?;
+        let bundle = phone["bundle"].as_str().context("没有前台应用")?.to_owned();
+        let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+        let Some(plan) = self.live.route(&text, &profiles, Some(&bundle)).await else {
+            return Ok(json!({"prepared":false}));
+        };
+        self.check(epoch)?;
+        let mut read = None;
+        match &plan {
+            Plan::Current => read = phone["phone"].as_str().map(str::to_owned),
+            Plan::Tabs(_) => {
+                if let Ok(page) = self
+                    .prepare_observation(epoch, &bundle, Observation::NativeTabs)
+                    .await
+                    && let Ok(profile) = crate::context::tabs(&page.page)
+                {
+                    read = Some(
+                        profile
+                            .tabs
+                            .iter()
+                            .map(|t| t[0].as_str())
+                            .collect::<Vec<_>>()
+                            .join("、"),
+                    );
+                }
+            }
+            Plan::Show | Plan::Swipe(..) => self.feed.wake(),
+            _ => (),
+        }
+        self.check(epoch)?;
+        *self.draft.lock().unwrap() = Some(Draft {
+            turn,
+            text,
+            bundle,
+            epoch,
+            profiles,
+            plan,
+        });
+        Ok(json!({"prepared":true,"read":read}))
+    }
+
+    // End-of-speech agreement is only an optimization for grounded local
+    // tools. It never authorizes a free-form agent request from a partial.
+    pub async fn agrees(&self, turn: String, id: &str, text: String) -> bool {
+        if !self.pending.agrees(id, &text) {
+            return false;
+        }
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+        let Ok(phone) = self.environment().await else {
+            return false;
+        };
+        let Some(bundle) = phone["bundle"].as_str() else {
+            return false;
+        };
+        let reuse = self
+            .draft
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|d| d.matches(&turn, &text, bundle, epoch, &profiles))
+            .map(|d| d.plan.clone());
+        let plan = if let Some(p) = reuse {
+            p
+        } else {
+            let Some(p) = self.live.route(&text, &profiles, Some(bundle)).await else {
+                return false;
+            };
+            p
+        };
+        if self.check(epoch).is_err() {
+            return false;
+        }
+        // Bind this plan to its one-shot ticket. A slow preview may still write
+        // into the speculative cache, but it cannot replace a confirmed plan.
+        self.pending.reserve(
+            id,
+            Draft {
+                turn,
+                text,
+                bundle: bundle.into(),
+                epoch,
+                profiles,
+                plan,
+            },
+        )
+    }
+    async fn recognize_wav(&self, wav: &[u8]) -> Result<String> {
+        let mut transcript = String::new();
+        let sections = wav_sections(wav)?;
+        for chunk in &sections {
+            let part = self.phone.transcribe(chunk.to_vec()).await?;
+            if part.is_empty() {
+                if sections.len() == 1 {
+                    anyhow::bail!("语音没识别出文字，请再说一次");
+                }
+                anyhow::bail!("有一段语音没听清，整句未执行");
+            }
+            transcript.push_str(&part);
+        }
+        Ok(transcript)
+    }
+
+    // Keep the offline result in reserve while waiting for the cloud final.
+    // No second dispatch if a late completion arrives after fallback.
+    pub async fn live_audio(
+        &self,
+        turn: String,
+        id: &str,
+        wav: Vec<u8>,
+        rx: oneshot::Receiver<Option<LiveText>>,
+    ) -> Result<Value> {
+        let observed = self.epoch.load(Ordering::SeqCst);
+        let offline = self.recognize_wav(&wav);
+        let accept = async {
+            tokio::time::timeout(Duration::from_secs(5), rx)
+                .await
+                .context("语音确认超时")?
+                .context("已撤回半句")
+        };
+        tokio::pin!(offline, accept);
+        let (text, source, reserved) = tokio::select! {
+            final_text=&mut accept=>match final_text? {
+                Some(item)=>(item.text,"gpt-live-transcribe",item.reserved),
+                None=>(offline.await?,"SenseVoice",None),
+            },
+            local=&mut offline=>{
+                if let Ok(text)=&local{self.pending.remember(id,text);}
+                match accept.await? {
+                    Some(item)=>(item.text,"gpt-live-transcribe",item.reserved),
+                    None=>(local?,"SenseVoice",None),
+                }
+            }
+        };
+        ensure!(observed == self.epoch.load(Ordering::SeqCst), "指令已取消");
+        let mut reply = self
+            .process(text, None, None, Some((&turn, reserved.as_ref())))
+            .await?;
+        reply["speech"] = json!(true);
+        reply["transcriber"] = json!(source);
+        reply["early_agreement"] = json!(reserved.is_some());
+        Ok(reply)
+    }
+
     pub async fn process(
         &self,
         query: String,
         audio: Option<Vec<u8>>,
-        confirmation: Option<oneshot::Receiver<()>>,
+        confirmation: Option<oneshot::Receiver<Option<LiveText>>>,
+        live_turn: Option<(&str, Option<&Draft>)>,
     ) -> Result<Value> {
         let start = Instant::now();
         let observed = self.epoch.load(Ordering::SeqCst);
         let speech = audio.is_some();
-        // Only local recognition and read-only context can run while speech
-        // is provisional. No speculative transcript goes to the provider.
+        let reused = std::sync::atomic::AtomicBool::new(false);
         let listen = async {
             let q = match audio {
-                Some(wav) => {
-                    let mut transcript = String::new();
-                    let sections = wav_sections(&wav)?;
-                    for chunk in &sections {
-                        let part = self.phone.transcribe(chunk.to_vec()).await?;
-                        if part.is_empty() {
-                            if sections.len() == 1 {
-                                anyhow::bail!("语音没识别出文字，请再说一次");
-                            }
-                            anyhow::bail!("有一段语音没听清，整句未执行");
-                        }
-                        transcript.push_str(&part);
-                    }
-                    transcript
-                }
+                Some(wav) => self.recognize_wav(&wav).await?,
                 None => query,
             };
             ensure!(!q.trim().is_empty(), "没有听清");
@@ -190,7 +418,15 @@ impl Engine {
             let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
             let (tx, rx) = oneshot::channel();
             let sense = async {
-                let phone = tokio::time::timeout(Duration::from_millis(450), self.environment())
+                let inspect = async {
+                    if live_turn.is_some() {
+                        let _guard = self.busy.lock().await;
+                        self.inspect_foreground().await
+                    } else {
+                        self.environment().await
+                    }
+                };
+                let phone = tokio::time::timeout(Duration::from_millis(450), inspect)
                     .await
                     .ok()
                     .and_then(Result::ok)
@@ -216,10 +452,28 @@ impl Engine {
                 let (q, asr) = listen.await?;
                 let phone = rx.await.unwrap_or_default();
                 let then = Instant::now();
-                let plan = self
-                    .live
-                    .route(&q, &profiles, phone["bundle"].as_str())
-                    .await;
+                let cached = live_turn.and_then(|(id, reserved)| {
+                    let bundle = phone["bundle"].as_str()?;
+                    if let Some(d) = reserved {
+                        return d
+                            .matches(id, &q, bundle, observed, &profiles)
+                            .then(|| d.plan.clone());
+                    }
+                    self.draft
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .filter(|d| d.matches(id, &q, bundle, observed, &profiles))
+                        .map(|d| d.plan)
+                });
+                let plan = if let Some(p) = cached {
+                    reused.store(true, Ordering::Relaxed);
+                    Some(p)
+                } else {
+                    self.live
+                        .route(&q, &profiles, phone["bundle"].as_str())
+                        .await
+                };
                 Ok::<_, anyhow::Error>((q, asr, plan, ms(then), phone))
             };
             tokio::pin!(sense, decide);
@@ -273,6 +527,12 @@ impl Engine {
             async { Ok::<_, anyhow::Error>(desktop.await) }
         )?;
         let (q, asr, plan, route_ms, phone, evidence) = prepared?;
+        if live_turn.is_some_and(|(_, reserved)| reserved.is_some()) {
+            ensure!(
+                reused.load(Ordering::Relaxed) && plan.is_some(),
+                "当前画面或指令已变化，未提前执行"
+            );
+        }
         let epoch = self
             .epoch
             .compare_exchange(observed, observed + 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -309,6 +569,9 @@ impl Engine {
             }
             self.agent.turn(self, epoch, &q, state).await?
         };
+        if live_turn.is_some() {
+            reply["reused_draft"] = json!(reused.load(Ordering::Relaxed));
+        }
         reply["route_ms"] = json!(route_ms);
         reply["ready_ms"] = json!(ready);
         reply["command"] = json!(q);
@@ -1094,6 +1357,68 @@ mod tests {
         pair.pop();
         assert!(wav_sections(&pair).is_err());
     }
+    #[test]
+    fn preview_requires_same_utterance_context_and_text() {
+        let p = Arc::new(vec![]);
+        let d = Draft {
+            turn: "u".into(),
+            text: "open".into(),
+            bundle: "app".into(),
+            epoch: 5,
+            profiles: p.clone(),
+            plan: crate::live::Plan::Home,
+        };
+        assert!(d.matches("u", "open", "app", 5, &p));
+        assert!(!d.matches("u", "open later", "app", 5, &p));
+        assert!(!d.matches("u", "open", "other", 5, &p));
+        assert!(!d.matches("v", "open", "app", 5, &p));
+        assert!(!d.matches("u", "open", "app", 6, &p));
+        assert!(!d.matches("u", "open", "app", 5, &Arc::new(vec![])));
+    }
+    #[tokio::test]
+    async fn late_preview_cannot_replace_an_agreed_plan() {
+        let p = Pending::default();
+        let id = "00000000-0000-0000-0000-000000000000";
+        let rx = p.begin(id.into()).unwrap();
+        let draft = |text: &str| Draft {
+            turn: "t".into(),
+            text: text.into(),
+            bundle: "a".into(),
+            profiles: Arc::new(vec![]),
+            epoch: 3,
+            plan: crate::live::Plan::Show,
+        };
+        assert!(p.reserve(id, draft("original")));
+        assert!(p.reserve(id, draft("late")));
+        assert!(!p.transcript(id, "unknown".into(), true));
+        assert!(p.transcript(id, "original".into(), true));
+        assert_eq!(
+            rx.await.unwrap().unwrap().reserved.unwrap().text,
+            "original"
+        );
+    }
+    #[tokio::test]
+    async fn one_final_or_one_offline_result() {
+        let p = Pending::default();
+        let id = "00000000-0000-0000-0000-000000000000";
+        let a = p.begin(id.into()).unwrap();
+        p.remember(id, "Open App");
+        assert!(p.agrees(id, "open App。"));
+        assert!(!p.agrees(id, "open App?"));
+        assert!(!p.agrees(id, "open App and send"));
+        assert!(!p.agrees("another", "open app"));
+        assert!(p.transcript(id, "corrected".into(), false));
+        assert!(!p.finish(id, true));
+        assert_eq!(
+            a.await.unwrap().as_ref().map(|t| t.text.as_str()),
+            Some("corrected")
+        );
+        let b = p.begin(id.into()).unwrap();
+        assert!(p.finish(id, true));
+        assert!(!p.transcript(id, "late".into(), false));
+        assert!(b.await.unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn only_matching_confirmation_can_release_a_turn() {
         let p = Pending::default();
@@ -1103,7 +1428,10 @@ mod tests {
         let mut new = p.begin(b.into()).unwrap();
         assert!(old.await.is_err());
         assert!(!p.finish(a, true));
-        assert_eq!(new.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert!(matches!(
+            new.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
         assert!(p.finish(b, true));
         new.await.unwrap();
         assert!(!p.finish(b, true));
