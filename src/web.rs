@@ -80,9 +80,13 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      .route("/listen.js",get(||async{([("content-type","text/javascript")],include_str!("../static/listen.js"))}))
      .route("/style.css",get(||async{([("content-type","text/css")],include_str!("../static/style.css"))}))
      .route("/api/frame",post(frame))
+     .route("/api/warm",post(|State(e):App|async move{
+         if e.phone.permit().is_ok(){e.feed.wake();}
+         StatusCode::NO_CONTENT
+     }))
      .route("/api/info",post(|State(e):App|async move{
         let cards=e.profiles.iter().map(|p| json!({"name":p.names[0],"tabs":p.tabs.iter().map(|a|&a[0]).collect::<Vec<_>>()})).collect::<Vec<_>>();
-        Json(json!({"name":e.profiles[e.selected()].names[0],"profiles":cards,"active":e.selected()}))
+        Json(json!({"service":"sidehand","name":e.profiles[e.selected()].names[0],"profiles":cards,"active":e.selected()}))
      }))
      .route("/api/stop",post(|State(e):App|async move{Json(json!({"stopped":true,"epoch":e.stop()}))}))
      .route("/api/text",post(|State(e):App,Json(t):Json<Text>|async move{output(e.run(t.text,None).await)}))
@@ -102,7 +106,7 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      .layer(DefaultBodyLimit::max(512000))
      .layer(middleware::from_fn(guard)).with_state(e);
     let address = tokio::net::TcpListener::bind(ADDR).await?;
-    eprintln!("VeloTap  http://{ADDR}  ·  Ctrl-C to disconnect");
+    eprintln!("Sidehand  http://{ADDR}  ·  Ctrl-C to disconnect");
     axum::serve(address, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

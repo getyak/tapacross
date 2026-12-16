@@ -28,7 +28,7 @@ pub struct Feed {
 impl Feed {
     pub fn wake(&self) {
         self.lease
-            .send_replace(Some(Instant::now() + Duration::from_secs(3)));
+            .send_replace(Some(Instant::now() + Duration::from_secs(6)));
     }
     pub fn sleep(&self) {
         self.lease.send_replace(None);
@@ -123,7 +123,7 @@ async fn pump(
 }
 pub async fn fresh(feed: &mut Feed) -> Result<Frame> {
     feed.wake();
-    timeout(Duration::from_secs(3), async {
+    timeout(Duration::from_secs(5), async {
         loop {
             if let Some(f) = feed
                 .rx

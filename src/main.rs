@@ -1,7 +1,9 @@
 mod engine;
 mod frames;
 mod intent;
+mod mac;
 mod phone;
+mod router;
 mod web;
 use anyhow::{Result, ensure};
 #[tokio::main]
@@ -12,7 +14,7 @@ async fn main() -> Result<()> {
     if args[0] == "serve" {
         return web::serve(e).await;
     }
-    frames::fresh(&mut e.feed.clone()).await?;
+
     let voice = args[0] == "voice";
     for a in &args[voice as usize..] {
         let result = if voice {

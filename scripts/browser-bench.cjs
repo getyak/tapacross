@@ -50,17 +50,33 @@ async function run() {
       Object.assign(row,await r.json());
       row.success=Boolean(row.verified && !row.noop && row.target===row.expected);
       if(row.success){
-        await page.waitForFunction(i=>window.endTimes?.length>i,index,{timeout:1500}).catch(()=>{});
-        row.browser_ms=await page.evaluate(i=>window.endTimes[i]??null,index);
+        // A failed request produces no timing entry. Match by request id.
+        const key=r.url().split('/').pop();
+        await page.waitForFunction(k=>window.endTimes[k]!=null,key,{timeout:1500}).catch(()=>{});
+        row.browser_ms=await page.evaluate(k=>window.endTimes[k]??null,key);
       }
       console.log(JSON.stringify(row));
     });
     await page.evaluate(()=>{
-      window.endTimes=[];
+      window.endTimes={};
+      const send=window.fetch;
+      let key;
+      window.fetch=async (...args)=>{
+        const response=await send(...args);
+        if(response.url.includes('/prepare/')||response.url.endsWith('/voice')){
+          const read=response.json.bind(response);
+          response.json=async ()=>{
+            const result=await read();
+            if(result.verified)key=response.url.split('/').pop();
+            return result;
+          };
+        }
+        return response;
+      };
       const heard=document.querySelector('#heard');
       new MutationObserver(()=>{
         const m=heard.textContent.match(/(\d+) ms/);
-        if(m)window.endTimes.push(Number(m[1]));
+        if(m && key){window.endTimes[key]=Number(m[1]);key=null}
       }).observe(heard,{childList:true});
     });
     await page.locator('#mic').click();

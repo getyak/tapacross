@@ -17,44 +17,53 @@ pub struct Phone {
 impl Phone {
     pub fn attach() -> Result<Self> {
         let dir = PathBuf::from(std::env::var("HOME")?).join(".local/share/iphone-use");
-        let cfg: Value = serde_json::from_slice(
-            &fs::read(dir.join("config.json")).context("Install iPhone Use and run READY first")?,
-        )?;
-        let origin = format!(
-            "http://127.0.0.1:{}",
-            cfg["local_port"].as_u64().context("missing port")?
-        );
-        let persisted: Value = serde_json::from_slice(&fs::read(dir.join("session.json"))?)?;
-        let session = persisted["session_id"]
-            .as_str()
-            .context("missing WDA session")?
-            .to_owned();
-        ensure!(
-            !session.is_empty()
-                && session
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            "invalid session"
-        );
         let http = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(6))
             .build()?;
+        let credentials = || -> Result<(String, String)> {
+            let cfg: Value = serde_json::from_slice(
+                &fs::read(dir.join("config.json"))
+                    .context("Install iPhone Use and run READY first")?,
+            )?;
+            let origin = format!(
+                "http://127.0.0.1:{}",
+                cfg["local_port"].as_u64().context("missing port")?
+            );
+            let persisted: Value = serde_json::from_slice(&fs::read(dir.join("session.json"))?)?;
+            let session = persisted["session_id"]
+                .as_str()
+                .context("missing WDA session")?
+                .to_owned();
+            ensure!(
+                !session.is_empty()
+                    && session
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                "invalid session"
+            );
+            Ok((origin, session))
+        };
+        let (origin, session) = credentials().unwrap_or_default();
         let p = Self {
             dir,
             http,
             origin,
             session,
         };
-        p.permit()?;
+
         Ok(p)
     }
     pub fn read(&self, file: &str) -> Result<Value> {
         Ok(serde_json::from_slice(&fs::read(self.dir.join(file))?)?)
     }
     pub fn permit(&self) -> Result<()> {
+        ensure!(
+            !self.session.is_empty(),
+            "iPhone 未连接，运行 READY 后重新启动"
+        );
         let s = self.read("session.json")?;
         ensure!(
             s["url"] == self.origin && s["session_id"] == self.session,
@@ -134,7 +143,10 @@ impl Phone {
         .await
     }
     pub async fn tap(&self, x: u32, y: u32) -> Result<()> {
-        self.rpc("/wda/tap", Some(json!({"x":x,"y":y})), true)
+        self.rpc("/actions",Some(json!({"actions":[{"type":"pointer","id":"touch","parameters":{"pointerType":"touch"},"actions":[
+              {"type":"pointerMove","duration":0,"origin":"viewport","x":x,"y":y},
+              {"type":"pointerDown","button":0},{"type":"pause","duration":34},{"type":"pointerUp","button":0}
+            ]}]})),true)
             .await?;
         Ok(())
     }

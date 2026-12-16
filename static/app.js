@@ -47,7 +47,7 @@ async function act(text,wav,lastVoice,prepared){
   if(busy&&!wav)return;
   const stamp=epoch;
   busy=true;
-  status(wav?'正在识别语音':'正在读取手机');
+  status(wav?'正在识别语音':'正在执行');
   $('asr').textContent=$('sent').textContent=$('end').textContent='—';
   try{
     const res=prepared?await prepared.response:await (wav?send('voice',wav,'audio/wav'):send('text',JSON.stringify({text})));
@@ -64,10 +64,11 @@ async function act(text,wav,lastVoice,prepared){
       const elapsed=Math.round(performance.now()-lastVoice);
       $('heard').textContent='尾音至回执约 '+elapsed+' ms';
     }
-    status((item.noop?'已在此页 · ':'已确认 · ')+dest);
+    const both=item.steps?.map(r=>r.device+" "+(r.target||r.opened)).join(" · ");
+    status(both|| (item.noop?'已在此页 · ':'已确认 · ')+dest);
     entry(item.command,item.steps?item.steps.length+' 步已确认':item.visible_ms!=null?'高亮 '+item.visible_ms+' ms':'已核实 '+dest);
   }catch(err){
-    if(stamp===epoch){status('未完成');entry(err.message,'请检查手机')}
+    if(stamp===epoch){status('未完成');entry(err.message,'请核对结果')}
   }finally{if(epoch===stamp)busy=false}
 }
 $('form').onsubmit=ev=>{ev.preventDefault();const t=$('query').value.trim();if(t){act(t);$('query').value=''}};
@@ -173,3 +174,5 @@ $('mic').onclick=async()=>{
     off();status('请检查麦克风权限和浏览器支持');
   }finally{$('mic').disabled=false}
 };
+
+$('desktop').onclick=ev=>{if(ev.target.tagName==='BUTTON')act(ev.target.textContent)};

@@ -2,8 +2,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 for tool in cargo node whisper-server; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
-test -f "$HOME/.local/share/iphone-use/runtime/forward/screen-stream.mjs" || { echo "Start iPhone Use with live preview first" >&2; exit 1; }
 cargo build --locked --release
+scripts/native.sh
 scripts/model.sh
 scripts/speech.sh >/dev/null 2>&1 &
 speech=$!

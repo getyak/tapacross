@@ -1,23 +1,39 @@
-# VeloTap
+# 搭手 · Sidehand
 
-Control a USB-connected iPhone from a Mac by voice or text. Rust runs speech recognition and UI inspection concurrently, resolves a visible navigation target, taps it once, and checks the resulting selection. The speech model runs locally through whisper.cpp.
+A local command bar for a Mac and its USB-connected iPhone. Type a command or speak Mandarin. The Mac and phone can work concurrently. The Rust controller checks the response from each device before starting dependent steps. The native AppKit overlay and the browser console share the same local controller.
 
-This experimental build understands short commands for **Clock and App Store navigation**. It can open an app, switch its bottom tabs by name, move one tab left or right and interrupt a sequence. It cannot interpret arbitrary requests or control arbitrary apps. No model key is needed.
+[中文使用说明与双端实测](docs/sidehand.md) · [Initial phone experiments](docs/design.md) · [Credits](NOTICE.md) · [MIT](LICENSE)
 
-[中文设计与实测](docs/design.md) · [Upstream projects](NOTICE.md) · [License](LICENSE)
+## Quick start on macOS
 
-## Run
-
-Use a trusted Mac and a test phone. You need Rust 1.90+, Node.js, curl, and a working [iPhone Use](https://github.com/zhongerxin/iPhone-use) installation with a signed WebDriverAgent runner. The tested plugin version was 0.3.16. Follow its setup instructions, run READY and open the live preview once. VeloTap reads that installation's local configuration and uses the same WDA session and operation lock. It never creates or signs a new session.
-
-Install whisper.cpp with Homebrew if needed. Run the launcher from the repository root.
+Use Rust 1.90+, Xcode command-line tools, curl and Homebrew whisper.cpp. Node.js and a ready [iPhone Use](https://github.com/zhongerxin/iPhone-use) installation with signed WebDriverAgent are required for phone commands. The Mac worker also works without a phone. This prototype supports a finite vocabulary. It has no general visual planner, cloud model or remote access.
 
 ```sh
 brew install whisper.cpp
-./scripts/start.sh
+cargo build --release --locked
+./scripts/model.sh
+./scripts/native.sh
+open target/release/Sidehand.app
 ```
 
-The first launch downloads the multilingual Whisper tiny model (~78 MB), checks SHA-256, and builds the Rust binary. Open [the local console](http://127.0.0.1:18280/) in Chrome. Use the exact loopback address. Keep the iPhone unlocked and in portrait orientation. Click 打开时钟, then 显示手机画面, then 开启语音 to grant microphone access. Try **打开秒表** and **世界时钟**. Press Esc to stop listening, hide the preview and cancel pending steps. A tap already in flight can still finish. Ctrl-C in the terminal shuts down the launcher.
+The app runs in the menu bar. Use Control–Option–Space to toggle the panel. Press Return to submit text. Click the microphone to opt in to voice. Option-click it to record one utterance up to approximately 16 seconds and click the blue arrow to submit. Click the stop button to cancel or use the menu. A dispatched action can finish. Quit the panel from its menu to end services it started. For a browser-only session run `./scripts/start.sh` instead. Use one controller at a time. The development CLI and model directory retain the original VeloTap names for compatibility. The app is signed locally for development.
+
+| Try | Result |
+| --- | --- |
+| 电脑当前应用 | Report the foreground application |
+| 电脑打开计算器，同时手机打开秒表 | Activate Calculator and select Stopwatch in Clock concurrently |
+| 电脑隐藏计算器，再手机世界时钟 | Hide Calculator, then switch to World Clock |
+| 电脑新建草稿「My first draft」 | Save a unique plaintext file in `~/Library/Application Support/Sidehand/Drafts` and request TextEdit. Text only. |
+| 手机打开时钟，再秒表 | Open Clock and select Stopwatch |
+| 停止 | Cancel remaining operations on both devices |
+
+A parallel stage can partially succeed. Check the result before trying again. Each worker accepts fixed operations only. Mac activation checks the frontmost bundle, opening Downloads checks Finder activation, draft creation verifies file contents. No arbitrary OS commands are accepted. The controller, speech process and UI must run on a trusted Mac. Preparing speech can briefly inspect a connected phone before the target is known. The overlay does not record your Mac desktop.
+
+## iPhone and browser setup
+
+The tested iPhone Use version was 0.3.16. Follow its setup instructions, run READY and open the live preview once. Sidehand reads that installation's local configuration and uses the same WDA session and operation lock. It never creates or signs a new phone session.
+
+The model script downloads the multilingual Whisper tiny model (~78 MB), checks SHA-256, and caches it locally. Open [the local console](http://127.0.0.1:18280/) in Chrome. Use the exact loopback address. Keep the iPhone unlocked and in portrait orientation. Click 打开时钟, then 显示手机画面, then 开启语音 to grant microphone access. Try **打开秒表** and **世界时钟**. Press Esc to stop listening, hide the preview and cancel pending steps. A tap already in flight can still finish. Ctrl-C in the terminal shuts down the launcher.
 
 Use the CLI directly for text. Quote each command. A single command joined by 再 is parsed in full before execution. Each step needs a verified result before the next one can begin.
 
@@ -51,7 +67,7 @@ The optional [device benchmark](scripts/bench.py) requires a running default ser
 
 Use this only on a trusted single-user machine. Services bind to loopback on ports 18280 and 18281. Web requests require the expected Host, same Origin and a custom header. Local processes can still call the services. Do not expose them through a proxy or tunnel. The optional preview shows the whole iPhone display, including notifications. Hide it before handling sensitive information. Cross-app switches are opt-in through the app names. An unlocked phone and current foreground identity are checked before navigating. The browser microphone starts off. The Rust process holds the latest frame in memory and sends audio to the local speech server. Keep upstream tools and their own logging and telemetry settings in mind.
 
-If the phone session expires or changes, re-run iPhone Use READY, then restart VeloTap. Inspect the device after a timeout. The program never retries a click. A progress signal is not proof of success. Only the foreground app or selected tab is verified.
+If the phone session expires or changes, re-run iPhone Use READY, then restart Sidehand. Inspect the device after a timeout. The program never retries a click. A progress signal is not proof of success. Only the foreground app or selected tab is verified.
 
 ### Browser latency
 
