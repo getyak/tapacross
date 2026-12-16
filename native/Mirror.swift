@@ -139,7 +139,7 @@ final class Mirror: NSObject, NSWindowDelegate {
       let http = response as? HTTPURLResponse
       DispatchQueue.main.async {
         guard let self, self.token == stamp else { return }
-        var delay = 0.03
+        var delay = 0.005
         if let bytes, http?.statusCode == 200,
           let index = http?.value(forHTTPHeaderField: "X-Frame")
         {

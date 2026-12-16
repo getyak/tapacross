@@ -53,7 +53,12 @@ impl Desktop {
             Some(w) => w,
             None => Worker::launch()?,
         };
-        let reply = tokio::time::timeout(Duration::from_secs(5), worker.request(cmd))
+        let seconds = if cmd.starts_with("ax ") && cmd.contains(r#""surface":"youtube""#) {
+            10
+        } else {
+            5
+        };
+        let reply = tokio::time::timeout(Duration::from_secs(seconds), worker.request(cmd))
             .await
             .context("Mac 操作超时，请核对前台窗口")??;
         *guard = Some(worker);

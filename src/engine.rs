@@ -42,6 +42,8 @@ impl Pending {
 }
 pub struct Engine {
     pub phone: Arc<Phone>,
+    vision: crate::mac::Desktop,
+    pub(crate) subtitles: Mutex<Option<(String, String, String)>>,
     pub(crate) desktop: crate::mac::Desktop,
     pub(crate) agent: crate::agent::Agent,
     pub profiles: Vec<Profile>,
@@ -86,6 +88,8 @@ impl Engine {
         Ok(Arc::new(Self {
             phone,
             desktop: Default::default(),
+            vision: Default::default(),
+            subtitles: Default::default(),
             profiles,
             active: std::sync::atomic::AtomicUsize::new(0),
             feed,
@@ -178,7 +182,13 @@ impl Engine {
         let (transcript, accepted, state) = tokio::join!(listen, accept, self.agent_context());
         accepted?;
         let (q, asr) = transcript?;
-        let state = state?;
+        let mut state = state?;
+        if speech {
+            let names = crate::context::speech_names(&self.profiles, &q);
+            if !names.is_empty() {
+                state["iPhone已安装的近音应用名"] = json!(names);
+            }
+        }
         let epoch = self
             .epoch
             .compare_exchange(observed, observed + 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -200,6 +210,24 @@ impl Engine {
         Ok(reply)
     }
 
+    async fn screen(&self, id: &str) -> Result<Value> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let mut feed = self.feed.clone();
+        feed.wake();
+        let previous = feed.rx.borrow().as_ref().map(|f| f.seq);
+        let f = match previous {
+            Some(seq) => frames::newer(&mut feed, seq).await?,
+            None => frames::fresh(&mut feed).await?,
+        };
+        self.phone.permit()?;
+        let mut r = self
+            .vision
+            .run(&format!("vision {}", STANDARD.encode(f.jpeg)))
+            .await?;
+        ensure!(self.phone.foreground().await? == id, "画面已切换，请重读");
+        r["bundle"] = json!(id);
+        Ok(r)
+    }
     pub(crate) async fn mobile(&self, epoch: u64, call: &Value) -> Result<Value> {
         let _gate = self.busy.lock().await;
         self.check(epoch)?;
@@ -227,7 +255,116 @@ impl Engine {
                 .collect::<Vec<_>>();
             return Ok(json!({"target":"iPhone 应用","apps":names,"verified":true}));
         }
-        self.feed.wake();
+        if op == "show" {
+            self.feed.wake();
+        }
+        // Animated feeds can block XCTest for a minute on a full UI snapshot.
+        // Prefer bounded-cost local vision for these surfaces.
+        if !matches!(op, "open" | "home") {
+            use crate::phone::Gesture;
+            let id = self.phone.foreground().await?;
+            let video = id == "com.zhiliaoapp.musically";
+            if op == "screen" || (video && matches!(op, "show" | "current" | "read" | "tabs")) {
+                let mut r = self.screen(&id).await?;
+                if op == "show" {
+                    r["mirror"] = json!(true);
+                }
+                return Ok(r);
+            }
+            if op == "keys" && !video {
+                let app = call["app"].as_str().unwrap_or_default();
+                ensure!(
+                    app == id || lookup(app).is_ok_and(|i| self.profiles[i].bundle == id),
+                    "请指定当前应用"
+                );
+                ensure!(
+                    !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphabetic() || c == ' '),
+                    "需要英文键盘，只输入字母和空格"
+                );
+                let mut page = self.phone.tree().await?;
+                for c in arg.chars() {
+                    let mut shifted = false;
+                    loop {
+                        ensure!(crate::context::root(&page)?.0 == id, "应用已变更，检查草稿");
+                        let (x, y, shift) = crate::context::key_point(&page, c)?;
+                        ensure!(!shift || !shifted, "键盘未切换，请检查草稿");
+                        ensure!(self.phone.foreground().await? == id, "应用已切换");
+                        self.check(epoch)?;
+                        self.phone.tap(x, y).await?;
+                        page = self
+                            .phone
+                            .tree()
+                            .await
+                            .context("请核对已输入部分，不要重复输入")?;
+                        if !shift {
+                            break;
+                        }
+                        shifted = true;
+                    }
+                }
+                return Ok(
+                    json!({"target":"键盘输入","verified":crate::context::contains_input(&page,arg),"sent":true,"note":"请用 screen 检查草稿和回复对象"}),
+                );
+            }
+            if matches!(op, "press" | "flick" | "swipe") || video {
+                let app = call["app"].as_str().unwrap_or_default();
+                ensure!(
+                    app == id
+                        || lookup(app).is_ok_and(|i| self.profiles[i].bundle == id)
+                        || (app.is_empty() && matches!(op, "next" | "previous" | "up" | "down")),
+                    "请指定当前 app，先读取画面"
+                );
+                let coord = |key: &str| -> Result<u32> {
+                    Ok(call[key]
+                        .as_u64()
+                        .filter(|n| *n < 1000)
+                        .context("需要 screen 返回的千分比坐标")? as u32)
+                };
+                let gesture = match op {
+                    "press" => Gesture::Press(coord("x")?, coord("y")?),
+                    "flick" => Gesture::Flick(coord("x")?, coord("y")?, coord("toY")?, 165),
+                    "type" => {
+                        ensure!(
+                            !arg.trim().is_empty() && !arg.contains(['\r', '\n']),
+                            "仅输入草稿，请单独核对后提交"
+                        );
+                        Gesture::Type(arg.to_owned())
+                    }
+                    "next" | "down" => Gesture::Flick(450, 750, 250, 165),
+                    "previous" | "up" => Gesture::Flick(450, 250, 750, 165),
+                    "swipe" => match arg {
+                        "up" => Gesture::Flick(450, 750, 250, 165),
+                        "down" => Gesture::Flick(450, 250, 750, 165),
+                        "panelUp" => Gesture::Flick(450, 810, 550, 235),
+                        "panelDown" => Gesture::Flick(450, 550, 810, 235),
+                        _ => anyhow::bail!("unknown swipe"),
+                    },
+                    _ => anyhow::bail!("动态页面请使用 screen 读取后用 press 点击"),
+                };
+                self.check(epoch)?;
+                // Open the stream concurrently with the gesture. The model gets
+                // a post-action observation without a second inference round.
+                self.feed.wake();
+                self.phone.gesture(_lock, id.clone(), gesture).await?;
+                let dispatch = ms(start);
+                self.check(epoch)?;
+                let _observation = self
+                    .phone
+                    .lock()
+                    .context("手势已执行，暂时无法核对，请勿重复")?;
+                let after = self.screen(&id).await;
+                let mut receipt = json!({"target":"已执行一次手势","bundle":id,"sent":true,"verified":false,"dispatch_ms":dispatch,"note":"已完成一次操作。请依据随附的新画面回答。若效果不明，只复查画面，不重复手势。"});
+                match after {
+                    Ok(r) => {
+                        receipt["after"] = r;
+                    }
+                    Err(e) => {
+                        receipt["observation_error"] = json!(e.to_string());
+                    }
+                }
+                return Ok(receipt);
+            }
+        }
         let mut index = self.selected();
         let action = match op {
             "show" | "current" => Action::Current,
@@ -278,7 +415,7 @@ impl Engine {
                     "请先读取前台应用，用 app 指定当前 bundle"
                 );
                 let target = if op == "tap" {
-                    Some(crate::context::point(&raw, arg)?)
+                    Some(crate::context::point(&raw, arg, call["key"].as_str())?)
                 } else {
                     crate::context::editable(&raw)?;
                     None
@@ -302,12 +439,12 @@ impl Engine {
                     raw != after
                 };
                 return Ok(
-                    json!({"target":now,"sent":true,"verified":changed,"check":"已下发，请检查页面实际结果，不要重复操作"}),
+                    json!({"target":now,"sent":true,"verified":changed,"elements":crate::context::elements(&after).ok(),"check":"已下发，请检查页面实际结果，不要重复操作"}),
                 );
             }
             _ => anyhow::bail!("未知手机工具"),
         };
-        let before = if action == Action::Open {
+        let before = if matches!(action, Action::Open | Action::Home) {
             Ok(Value::Null)
         } else {
             self.phone.tree().await
@@ -325,6 +462,19 @@ impl Engine {
         Ok(r)
     }
 
+    async fn wait_for_app(&self, bundle: &str, epoch: u64) -> Result<bool> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            self.check(epoch)?;
+            if self.phone.foreground().await.is_ok_and(|app| app == bundle) {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(55)).await;
+        }
+    }
     async fn navigate(
         &self,
         profile: &Profile,
@@ -340,14 +490,22 @@ impl Engine {
             if self.phone.foreground().await? != profile.bundle {
                 self.check(epoch)?;
                 self.phone.activate(&profile.bundle).await?;
-                let deadline = Instant::now() + Duration::from_secs(3);
-                while self.phone.foreground().await? != profile.bundle {
-                    ensure!(Instant::now() < deadline, "未能核实前台应用");
-                    self.check(epoch)?;
-                    tokio::time::sleep(Duration::from_millis(70)).await;
-                }
+                ensure!(
+                    self.wait_for_app(&profile.bundle, epoch).await?,
+                    "已请求打开，请核对前台应用"
+                );
             }
             return Ok(json!({"verified":true,"verified_ms":ms(start),"opened":profile.names[0]}));
+        }
+        if op == Action::Home {
+            self.phone.home().await?;
+            ensure!(
+                self.wait_for_app("com.apple.springboard", epoch).await?,
+                "主屏幕未确认"
+            );
+            return Ok(
+                json!({"target":"主屏幕","ambient":true,"verified":true,"verified_ms":ms(start)}),
+            );
         }
         let mut raw = before?;
         if ms(start).saturating_sub(read_ms) > 215 {
@@ -388,18 +546,6 @@ impl Engine {
                 let target = selected.map_or(name.clone(), |s| format!("{name} · {s}"));
                 return Ok(
                     json!({"target":target,"ambient":true,"verified":true,"verified_ms":ms(start)}),
-                );
-            }
-            Action::Home => {
-                self.check(epoch)?;
-                self.phone.home().await?;
-                let until = Instant::now() + Duration::from_secs(2);
-                while self.phone.foreground().await? != "com.apple.springboard" {
-                    ensure!(Instant::now() < until, "主屏幕未确认");
-                    tokio::time::sleep(Duration::from_millis(60)).await;
-                }
-                return Ok(
-                    json!({"target":"主屏幕","ambient":true,"verified":true,"verified_ms":ms(start)}),
                 );
             }
             Action::Scroll(down) => {

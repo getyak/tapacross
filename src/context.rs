@@ -55,6 +55,9 @@ pub fn installed(p: &Phone) -> Result<Vec<Profile>> {
             continue;
         }
         let mut names = vec![name.to_string()];
+        if bundle == "com.xingin.discover" {
+            names.extend(["小红书".into(), "Xiaohongshu".into()]);
+        }
         if bundle == "com.apple.mobilesafari" {
             names.push("浏览器".into());
         }
@@ -75,6 +78,42 @@ pub fn installed(p: &Phone) -> Result<Vec<Profile>> {
     Ok(all)
 }
 
+// Approximate ASR vocabulary only. Never select an app or execute an
+// operation here. Keep ties so the model can ask about ambiguous names.
+pub fn speech_names(profiles: &[Profile], q: &str) -> Vec<String> {
+    fn near(a: &str, b: &str) -> bool {
+        let n = b.len();
+        if !a.is_ascii() || !b.is_ascii() || n.abs_diff(a.len()) > n / 3 || n < 3 {
+            return false;
+        }
+        let mut row: Vec<usize> = (0..=n).collect();
+        for (i, x) in a.bytes().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, y) in b.bytes().enumerate() {
+                let cost = (prev + usize::from(!x.eq_ignore_ascii_case(&y)))
+                    .min(1 + row[j].min(row[j + 1]));
+                prev = std::mem::replace(&mut row[j + 1], cost);
+            }
+        }
+        row[n] <= n / 3
+    }
+    let words = q
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .collect::<Vec<_>>();
+    profiles
+        .iter()
+        .filter(|p| {
+            p.names.iter().any(|name| {
+                let short = name.replace(' ', "");
+                (!short.is_ascii() && short.chars().count() >= 2 && q.contains(&short))
+                    || words.iter().any(|w| near(w, &short))
+            })
+        })
+        .map(|p| p.names[0].clone())
+        .collect()
+}
 pub fn root(raw: &Value) -> Result<(String, String)> {
     let tree = roxmltree::Document::parse(raw.as_str().context("没有可读页面")?)?;
     let app = tree.root_element();
@@ -186,25 +225,83 @@ fn visible_nodes<'a>(
             && y.saturating_add(h / 2) < height
     })
 }
-pub fn elements(raw: &Value) -> Result<Vec<Value>> {
+// Return compact live targets. Bind repeated labels to their nearest cell
+// so a recycled comment row cannot silently become a different reply target.
+#[derive(Clone)]
+struct Target {
+    role: String,
+    label: String,
+    x: u32,
+    y: u32,
+    key: String,
+    enabled: bool,
+}
+fn targets(raw: &Value) -> Result<Vec<Target>> {
+    use std::hash::{Hash, Hasher};
     let doc = screen(raw)?;
-    let mut rows = Vec::new();
-    for node in visible_nodes(&doc) {
-        let role = node.tag_name().name().trim_start_matches("XCUIElementType");
-        let label = node.attribute("label").unwrap_or_default().trim();
-        if label.is_empty()
-            || matches!(
-                role,
-                "Window" | "Application" | "Other" | "Keyboard" | "Key"
-            )
+    let mut rows = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for n in visible_nodes(&doc) {
+        let role = n.tag_name().name().trim_start_matches("XCUIElementType");
+        if matches!(
+            role,
+            "Window" | "Application" | "Keyboard" | "Key" | "ScrollBar"
+        ) || n
+            .ancestors()
+            .any(|p| p.has_tag_name("XCUIElementTypeKeyboard"))
         {
             continue;
         }
-        rows.push(serde_json::json!([role, label]));
+        let label = ["label", "name"]
+            .iter()
+            .find_map(|&k| n.attribute(k).map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or_default();
+        if label.is_empty() {
+            continue;
+        }
+        let num = |k: &str| {
+            n.attribute(k)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or_default()
+        };
+        let (x, y) = (num("x") + num("width") / 2, num("y") + num("height") / 2);
+        if num("x") == 0 && num("y") == 0 && num("width") < 100 && num("height") < 100 {
+            continue;
+        }
+        if !seen.insert((x, y, label)) {
+            continue;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (role, label, x, y).hash(&mut h);
+        if let Some(row) = n
+            .ancestors()
+            .find(|p| p.has_tag_name("XCUIElementTypeCell"))
+        {
+            for part in row
+                .descendants()
+                .filter(|el| el.has_tag_name("XCUIElementTypeStaticText"))
+            {
+                part.attribute("label").hash(&mut h)
+            }
+        }
+        rows.push(Target {
+            role: role.into(),
+            label: label.into(),
+            x,
+            y,
+            key: format!("{:012x}", h.finish() & 0xffff_ffff_ffff),
+            enabled: n.attribute("enabled") != Some("false"),
+        });
     }
     Ok(rows)
 }
-pub fn point(raw: &Value, label: &str) -> Result<(u32, u32)> {
+pub fn elements(raw: &Value) -> Result<Vec<Value>> {
+    Ok(targets(raw)?
+        .into_iter()
+        .map(|t| serde_json::json!([t.key, t.role, t.label, t.x, t.y]))
+        .collect())
+}
+pub fn point(raw: &Value, label: &str, key: Option<&str>) -> Result<(u32, u32)> {
     let doc = screen(raw)?;
     ensure!(
         !doc.descendants()
@@ -212,30 +309,31 @@ pub fn point(raw: &Value, label: &str) -> Result<(u32, u32)> {
                 || n.has_tag_name("XCUIElementTypeSheet")),
         "有系统弹窗，请先处理"
     );
-    let mut matches = visible_nodes(&doc).filter(|n| {
-        n.attribute("enabled") == Some("true")
-            && matches!(
-                n.tag_name().name().trim_start_matches("XCUIElementType"),
-                "Button"
-                    | "Link"
-                    | "StaticText"
-                    | "Cell"
-                    | "TextField"
-                    | "SearchField"
-                    | "Switch"
-                    | "TextView"
-            )
-            && n.attribute("label")
-                .is_some_and(|l| l.trim().eq_ignore_ascii_case(label))
+    let rows = targets(raw)?;
+    let needle = label.trim().to_lowercase();
+    ensure!(!needle.is_empty(), "缺少控件名称");
+    let exact = rows.iter().any(|t| t.label.to_lowercase() == needle);
+    let mut choices = rows.iter().filter(|t| {
+        if !t.enabled || key.is_some_and(|k| t.key != k) {
+            return false;
+        }
+        let text = t.label.to_lowercase();
+        if exact && key.is_none() {
+            text == needle
+        } else {
+            text.contains(&needle)
+        }
     });
-    let n = matches.next().context("没有找到可见元素")?;
-    ensure!(matches.next().is_none(), "同名元素不唯一，未点击");
-    let v = |k: &str| {
-        n.attribute(k)
-            .and_then(|s| s.parse::<u32>().ok())
-            .context("无位置")
-    };
-    Ok((v("x")? + v("width")? / 2, v("y")? + v("height")? / 2))
+    let t = choices.next().context("控件已变化或不可见，请重新读取")?;
+    ensure!(
+        choices.next().is_none(),
+        "存在多个同名控件，请用 read 返回的 key 区分"
+    );
+    ensure!(
+        t.role != "Other" || key.is_some(),
+        "自绘控件需要先读取并指定 key"
+    );
+    Ok((t.x, t.y))
 }
 pub fn editable(raw: &Value) -> Result<()> {
     let doc = screen(raw)?;
@@ -252,6 +350,39 @@ pub fn editable(raw: &Value) -> Result<()> {
     );
     Ok(())
 }
+/// Locate actual keys, never assume a particular device, locale or layout.
+pub fn key_point(raw: &Value, c: char) -> Result<(u32, u32, bool)> {
+    editable(raw)?;
+    let doc = screen(raw)?;
+    let label = if c == ' ' {
+        "space".to_owned()
+    } else {
+        c.to_string()
+    };
+    let find = |key: &str| {
+        visible_nodes(&doc).find(|n| {
+            n.ancestors()
+                .any(|a| a.has_tag_name("XCUIElementTypeKeyboard"))
+                && n.attribute("label") == Some(key)
+        })
+    };
+    let shift = find(&label).is_none()
+        && c.is_ascii_alphabetic()
+        && find(&if c.is_ascii_lowercase() {
+            label.to_uppercase()
+        } else {
+            label.to_lowercase()
+        })
+        .is_some();
+    let el =
+        find(if shift { "shift" } else { &label }).context("当前键盘没有这个按键，请检查草稿")?;
+    let dim = |k: &str| el.attribute(k).unwrap().parse::<u32>().unwrap();
+    Ok((
+        dim("x") + dim("width") / 2,
+        dim("y") + dim("height") / 2,
+        shift,
+    ))
+}
 pub fn contains_input(raw: &Value, text: &str) -> bool {
     screen(raw).is_ok_and(|doc| {
         visible_nodes(&doc).any(|n| {
@@ -267,6 +398,41 @@ pub fn contains_input(raw: &Value, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn speech_candidates_do_not_rewrite_or_select() {
+        let apps = ["TikTok", "TikTalk", "Clock"].map(|name| Profile {
+            bundle: name.into(),
+            names: vec![name.into()],
+            tabs: vec![],
+        });
+        assert_eq!(speech_names(&apps, "手机上打开 jktok"), ["TikTok"]);
+        assert!(speech_names(&apps, "下一个视频").is_empty());
+        assert_eq!(speech_names(&apps, "tiktak"), ["TikTok", "TikTalk"]);
+    }
+    #[test]
+    fn resolves_real_keys_and_shift() {
+        let raw=Value::String(r#"<App width="390" height="800"><XCUIElementTypeTextView x="5" y="40" width="300" height="50"/><XCUIElementTypeKeyboard><XCUIElementTypeButton label="shift" x="10" y="700" width="40" height="50"/><XCUIElementTypeKey label="A" x="50" y="630" width="30" height="40"/></XCUIElementTypeKeyboard></App>"#.into());
+        assert_eq!(key_point(&raw, 'A').unwrap(), (65, 650, false));
+        assert_eq!(key_point(&raw, 'a').unwrap(), (30, 725, true));
+        assert!(key_point(&raw, 'z').is_err());
+    }
+    #[test]
+    fn repeated_reply_needs_a_current_row_key() {
+        let xml = r#"<App width="390" height="800"><XCUIElementTypeCell><XCUIElementTypeStaticText label="Author"/><XCUIElementTypeButton x="30" y="100" width="50" height="28" label="Reply"/></XCUIElementTypeCell><XCUIElementTypeButton x="30" y="220" width="50" height="28" label="Reply"/></App>"#;
+        let raw = Value::String(xml.into());
+        let rows = elements(&raw).unwrap();
+        let key = rows[0][0].as_str();
+        assert!(point(&raw, "Reply", None).is_err());
+        assert_eq!(point(&raw, "Reply", key).unwrap(), (55, 114));
+        assert!(
+            point(
+                &Value::String(xml.replace("Author", "Another")),
+                "Reply",
+                key
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn resolve_live_tabs() {
         let xml=Value::String(r#"<App bundleId="local.qa" label="QA"><XCUIElementTypeTabBar><XCUIElementTypeButton enabled="true" label="阅读"/><XCUIElementTypeButton enabled="true" label="收藏"/></XCUIElementTypeTabBar></App>"#.into());

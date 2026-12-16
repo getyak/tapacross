@@ -5,6 +5,7 @@ mod frames;
 mod intent;
 mod mac;
 mod phone;
+mod video;
 mod web;
 use anyhow::{Result, ensure};
 #[tokio::main]

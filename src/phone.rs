@@ -7,6 +7,12 @@ use std::{
     time::Duration,
 };
 
+pub enum Gesture {
+    Press(u32, u32),
+    Flick(u32, u32, u32, u32),
+    Type(String),
+}
+
 pub struct Phone {
     pub dir: PathBuf,
     pub http: Client,
@@ -126,34 +132,41 @@ impl Phone {
         Ok(())
     }
     pub async fn active(&self) -> Result<(String, String)> {
-        let info = self.rpc("/wda/activeAppInfo", None, false).await?;
-        let id = info["bundleId"].as_str().context("前台应用未知")?;
-        Ok((
-            id.to_owned(),
-            info["name"].as_str().unwrap_or(id).to_owned(),
-        ))
+        // activeAppInfo reads XCUIApplication.identifier, which forces
+        // a full snapshot and can block the single WDA queue on video feeds.
+        let apps = self.rpc("/wda/apps/list", None, true).await?;
+        let ids: Vec<_> = apps
+            .as_array()
+            .context("没有前台应用")?
+            .iter()
+            .filter_map(|a| a["bundleId"].as_str())
+            .filter(|s| !s.is_empty() && s.contains('.'))
+            .collect();
+        ensure!(ids.len() == 1, "前台不唯一，等系统浮层关闭后再操作");
+        Ok((ids[0].to_owned(), ids[0].to_owned()))
     }
     pub async fn home(&self) -> Result<()> {
         self.rpc("/wda/homescreen", Some(json!({})), false).await?;
         Ok(())
     }
     pub async fn scroll(&self, w: u32, h: u32, down: bool) -> Result<()> {
-        let (a, b) = if down {
-            (h * 7 / 10, h * 3 / 10)
-        } else {
-            (h * 3 / 10, h * 7 / 10)
-        };
+        self.swipe(
+            w,
+            if down { h * 7 / 10 } else { h * 3 / 10 },
+            if down { h * 3 / 10 } else { h * 7 / 10 },
+            240,
+        )
+        .await
+    }
+    pub async fn swipe(&self, w: u32, a: u32, b: u32, duration: u32) -> Result<()> {
         self.rpc("/actions",Some(json!({"actions":[{"type":"pointer","id":"scroll","parameters":{"pointerType":"touch"},"actions":[
            {"type":"pointerMove","duration":0,"origin":"viewport","x":w/2,"y":a},
-           {"type":"pointerDown","button":0},{"type":"pointerMove","origin":"viewport","x":w/2,"y":b,"duration":240},{"type":"pointerUp","button":0}
+           {"type":"pointerDown","button":0},{"type":"pointerMove","origin":"viewport","x":w/2,"y":b,"duration":duration},{"type":"pointerUp","button":0}
         ]}]})),true).await?;
         Ok(())
     }
     pub async fn foreground(&self) -> Result<String> {
-        self.rpc("/wda/activeAppInfo", None, false).await?["bundleId"]
-            .as_str()
-            .map(String::from)
-            .context("no active app")
+        Ok(self.active().await?.0)
     }
     pub async fn activate(&self, bundle: &str) -> Result<()> {
         self.rpc("/wda/apps/activate", Some(json!({"bundleId":bundle})), true)
@@ -167,6 +180,59 @@ impl Phone {
             true,
         )
         .await
+    }
+    // Keep the operation lock even when a cancelled turn drops its receiver.
+    // WDA settings belong to the session, not to a single HTTP request.
+    pub async fn gesture(
+        self: &std::sync::Arc<Self>,
+        lock: File,
+        app: String,
+        gesture: Gesture,
+    ) -> Result<()> {
+        let phone = self.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let _guard = lock;
+            let result = async {
+                let path = "/appium/settings";
+                let old = phone.rpc(path, None, true).await?["snapshotMaxDepth"]
+                    .as_u64()
+                    .context("无法读取 WDA 深度")?;
+                let depth =
+                    |d| phone.rpc(path, Some(json!({"settings":{"snapshotMaxDepth":d}})), true);
+                let action = async {
+                    if old != 1 {
+                        depth(1).await?;
+                    }
+                    let size = phone.rpc("/window/size", None, true).await?;
+                    let w = size["width"].as_u64().context("缺少屏幕宽度")? as u32;
+                    let h = size["height"].as_u64().context("缺少屏幕高度")? as u32;
+                    ensure!(phone.foreground().await? == app, "应用已切换，未操作");
+                    ensure!(!tx.is_closed(), "手势已取消");
+                    let point = |n: u32, s: u32| n * s / 1000;
+                    match gesture {
+                        Gesture::Press(x, y) => phone.tap(point(x, w), point(y, h)).await,
+                        Gesture::Flick(x, y, end, d) => {
+                            phone
+                                .swipe(2 * point(x, w), point(y, h), point(end, h), d)
+                                .await
+                        }
+                        Gesture::Type(text) => phone.type_text(&text).await,
+                    }
+                }
+                .await;
+                if old != 1 {
+                    depth(old)
+                        .await
+                        .context("无法恢复 WDA 快照深度，先核对手机，勿重复操作")?;
+                }
+                action
+            }
+            .await;
+            drop(_guard);
+            let _ = tx.send(result);
+        });
+        rx.await?
     }
     pub async fn type_text(&self, text: &str) -> Result<()> {
         self.rpc("/wda/keys", Some(json!({"value":[text]})), true)

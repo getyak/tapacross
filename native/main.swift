@@ -27,6 +27,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   let submit = NSButton()
   let phoneButton = NSButton()
   lazy var mirror = Mirror()
+  lazy var videoSummary = VideoSummary()
   @objc func toggleMirror() {
     if mirror.isVisible { mirror.hide() } else { mirror.show() }
   }
@@ -84,6 +85,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   @objc func freshSession() {
     stop()
     responseText = ""
+    videoSummary.hide()
     post("reset") { [weak self] _ in self?.show() }
   }
   func releaseClock() {
@@ -355,6 +357,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     tracking += 1
     working = false
     mirrorUpdate(result)
+    if let metadata = result["sidebar"] as? Reply, let title = metadata["title"] as? String,
+      let text = result["answer"] as? String, !text.isEmpty, result["stopped"] as? Bool != true
+    {
+      videoSummary.show(title: title, text: text)
+    }
     if testing {
       print(String(data: try! JSONSerialization.data(withJSONObject: result), encoding: .utf8)!)
       NSApp.terminate(nil)

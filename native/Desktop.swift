@@ -8,14 +8,15 @@ enum Desktop {
     "chrome": "com.google.Chrome", "finder": "com.apple.finder",
     "store": "com.apple.AppStore",
   ]
-  private static func wait(_ done: () -> Bool) -> Bool {
-    let expiry = ProcessInfo.processInfo.systemUptime + 3
-    while !done() && ProcessInfo.processInfo.systemUptime < expiry {
+  static func wait(seconds: Double = 3, _ done: () -> Bool) -> Bool {
+    let expiry = ProcessInfo.processInfo.systemUptime + seconds
+    while ProcessInfo.processInfo.systemUptime < expiry {
+      if done() { return true }
       RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.008))
     }
     return done()
   }
-  private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+  static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else {
       return nil
@@ -44,7 +45,7 @@ enum Desktop {
     else { return nil }
     return attribute(raw as! AXUIElement, kAXTitleAttribute) as? String
   }
-  private static func position(_ element: AXUIElement) -> CGFloat? {
+  static func position(_ element: AXUIElement) -> CGFloat? {
     guard let raw = attribute(element, kAXPositionAttribute),
       CFGetTypeID(raw) == AXValueGetTypeID()
     else { return nil }
@@ -69,7 +70,7 @@ enum Desktop {
     guard let y = position(item) else { return nil }
     return (item, y)
   }
-  private static func navigate(_ cmd: String) -> [String: Any] {
+  static func navigate(_ cmd: String) -> [String: Any] {
     guard let app = NSWorkspace.shared.frontmostApplication else { return ["error": "没有前台应用"] }
     let browser = [
       "com.google.Chrome", "com.apple.Safari", "org.mozilla.firefox", "com.microsoft.edgemac",
@@ -135,7 +136,7 @@ enum Desktop {
   }
   // Chrome exposes the page as AXWebArea. Its paragraphs use AXValue on
   // AXStaticText, while most links expose a title. Never read editable values.
-  private static func webAreas(_ window: AXUIElement) -> [AXUIElement] {
+  static func webAreas(_ window: AXUIElement) -> [AXUIElement] {
     var todo = [window]
     var seen = Set<AXUIElement>()
     var areas = [AXUIElement]()
@@ -153,7 +154,7 @@ enum Desktop {
     return areas
   }
 
-  private static func page(_ area: AXUIElement, bundle: String, current: () -> Bool) -> [String:
+  static func page(_ area: AXUIElement, bundle: String, current: () -> Bool) -> [String:
     Any]
   {
     let title = attribute(area, kAXTitleAttribute) as? String ?? ""
@@ -310,9 +311,11 @@ enum Desktop {
   private static func run(_ cmd: String) -> [String: Any] {
     let ws = NSWorkspace.shared
     let failure = ["error": "Mac 未能核实操作，请检查前台窗口"]
+    if cmd.hasPrefix("vision ") { return recognize(String(cmd.dropFirst(7))) }
     if cmd.hasPrefix("ax "),
       let args = try? JSONDecoder().decode([String: String].self, from: Data(cmd.dropFirst(3).utf8))
     {
+      if args["surface"] == "youtube" { return youtube(args) }
       return ui(args)
     }
     if cmd.hasPrefix("draft ") {
