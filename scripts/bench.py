@@ -2,19 +2,16 @@
 import concurrent.futures
 import http.client
 import json
-import math
 import pathlib
 import subprocess
 import tempfile
 import time
 
 ORIGIN = "http://127.0.0.1:18280"
-commands = {"打开秒表":"秒表","打开计时器":"计时器","打开闹钟":"闹钟","世界时钟":"世界时钟"}
-
 def api(path, data=None):
     audio=isinstance(data,bytes)
     headers={"Origin":ORIGIN,"X-VeloTap":"local","Content-Type":"audio/wav" if audio else "application/json"}
-    conn=http.client.HTTPConnection("127.0.0.1",18280,timeout=15)
+    conn=http.client.HTTPConnection("127.0.0.1",18280,timeout=90)
     try:
         conn.request("POST","/api/"+path,data if audio else json.dumps({"text":data}).encode(),headers)
         response=conn.getresponse()
@@ -29,32 +26,29 @@ def audio(root,text):
     return wav.read_bytes()
 
 def main():
-    assert api("info")["name"]=="时钟"
+    """Requires a live session and an unlocked test phone already in Clock."""
+    if api("context").get("bundle") != "com.apple.mobiletimer":
+        raise SystemExit("Open Clock on your test iPhone before starting.")
     with tempfile.TemporaryDirectory() as temp:
-        clips={s:audio(pathlib.Path(temp),s) for s in [*commands,"停止","今天天气怎么样"]}
-        if not api("text","世界时钟").get("verified"):raise SystemExit("Open Clock manually")
-        for mode in ("text","voice"):
-            results=[]
-            for text,target in list(commands.items())*3:
-                r=api(mode,clips[text] if mode=="voice" else text)
-                ok=r.get("target")==target and r.get("verified") and not r.get("noop")
-                print(json.dumps({"mode":mode,"expected":target,"success":bool(ok),**r},ensure_ascii=False),flush=True)
-                if ok: results.append(r["total_ms"])
-                elif r.get("target") not in (None,target):raise SystemExit("Unexpected selection")
-            timings=sorted(results)
-            if timings:
-                print(json.dumps(dict(mode=mode,successes=len(timings),n=12,p50=timings[math.ceil(.5*len(timings))-1],
-                                     p95=timings[math.ceil(.95*len(timings))-1],under_1s=sum(x<1000 for x in timings))))
-        unrelated=api("voice",clips["今天天气怎么样"])
-        assert "error" in unrelated and not unrelated.get("verified"),unrelated
+        clip = audio(pathlib.Path(temp), "去我的手机看一下")
+        for mode, query, op in [
+            ("voice", clip, "show"),
+            ("text", "底下能切到哪几个地方？", "tabs"),
+            ("text", "切到秒表，先不要开始计时。", "tab"),
+            ("text", "再回到世界时钟。", "tab"),
+        ]:
+            r = api(mode, query)
+            print(json.dumps(r, ensure_ascii=False), flush=True)
+            if not any(event["tool"] == "iphone" and event["op"] == op and event["verified"]
+                       for event in r.get("events", [])):
+                raise SystemExit("Unexpected tool sequence. Inspect the phone before retrying.")
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            work=pool.submit(api,"text","打开秒表，再世界时钟，再打开计时器")
-            time.sleep(.36)
-            stop=api("voice",clips["停止"])
-            task=work.result()
-            print(json.dumps({"voice_stop":stop,"interrupted":task},ensure_ascii=False))
-            assert stop.get("stopped") and (task.get("stopped") or "取消" in task.get("error","")),task
-        assert api("text","世界时钟").get("verified")
+            work = pool.submit(api, "text", "简单介绍一下三个工具各自的用途。")
+            time.sleep(.55)
+            stop = api("stop")
+            result = work.result()
+            print(json.dumps({"stop": stop, "interrupted": result}, ensure_ascii=False))
+            assert stop["stopped"] and result.get("superseded"), result
 
 if __name__ == "__main__":
     main()

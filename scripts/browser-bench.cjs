@@ -15,9 +15,9 @@ function track() {
     execFileSync('say', ['-v','Tingting','-r','165','-o',file,phrase]);
     const bytes = execFileSync('ffmpeg', ['-v','error','-i',file,'-ar','48000','-ac','1','-f','s16le','-']);
     fs.unlinkSync(file);
-    parts.push(Buffer.alloc(96000*2),bytes);
+    parts.push(Buffer.alloc(96000*8),bytes);
   }
-  const data = Buffer.concat([...parts,...parts,...parts,Buffer.alloc(96000*3)]);
+  const data = Buffer.concat([...parts,...parts,...parts,Buffer.alloc(96000*10)]);
   const file = path.join(temp,'sample.wav');
   execFileSync('ffmpeg',['-v','error','-f','s16le','-ar','48000','-ac','1','-i','-',file],{input:data});
   return { file, duration: data.length/96 };
@@ -31,10 +31,12 @@ async function run() {
   try {
     const page = await browser.newPage();
     await page.goto(url);
-    await page.getByRole('button',{name:'打开时钟',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('已确认 · 时钟'));
-    await page.getByRole('button',{name:'世界时钟',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('· 世界时钟'));
+    for (const name of ['打开时钟','世界时钟']) {
+      const response=page.waitForResponse(r=>r.url().endsWith('/api/text'),{timeout:90000})
+      await page.getByRole('button',{name,exact:true}).click()
+      const result=await (await response).json()
+      if (!result.verified || !result.events.some(e=>e.tool==='iphone')) throw Error('Check device before continuing')
+    }
     await page.getByText('显示手机画面').click();
     await page.waitForSelector('img:visible',{timeout:5300});
     const records=[], confirmed=new Set();
@@ -48,7 +50,7 @@ async function run() {
       const row={expected:expected[index%4]};
       records.push(row);
       Object.assign(row,await r.json());
-      row.success=Boolean(row.verified && !row.noop && row.target===row.expected);
+      row.success=Boolean(row.verified && row.events?.some(e=>e.tool==='iphone' && e.target===row.expected));
       if(row.success){
         // A failed request produces no timing entry. Match by request id.
         const key=r.url().split('/').pop();

@@ -1,280 +1,490 @@
-import AppKit
 import AVFoundation
+import AppKit
 import Carbon
 
-if CommandLine.arguments.contains("--worker") { Desktop.serve(); exit(0) }
-
-final class Bar:NSPanel {
-    override var canBecomeKey:Bool { true }
-    override var canBecomeMain:Bool { false }
-    override func cancelOperation(_ sender:Any?) {controller.stop()}
+if CommandLine.arguments.contains("--worker") {
+  Desktop.serve()
+  exit(0)
 }
-typealias Reply = [String:Any]
-final class Controller:NSObject,NSApplicationDelegate,NSTextFieldDelegate {
-    let panel = Bar(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-    let bar = NSVisualEffectView()
-    let orb = Orb(frame:NSRect(x:0,y:24,width:58,height:58))
-    let field = NSTextField()
-    let headline = NSTextField(labelWithString:"")
-    let mic = NSButton()
-    let close = NSButton()
-    let halt = NSButton()
-    let submit = NSButton()
-    let phoneButton=NSButton()
-    lazy var mirror=Mirror()
-    @objc func toggleMirror(){
-        if mirror.isVisible {mirror.hide()} else {mirror.show()}
-    }
-    let speech = Speech()
-    let runtime = Runtime()
-    var testing=false
-    var lastWarm=0.0
-    func controlTextDidChange(_ obj:Notification) {
-        let now=ProcessInfo.processInfo.systemUptime
-        if now-lastWarm>2 && ["手机","秒表","闹钟","时钟","计时器","iphone"].contains(where:field.stringValue.lowercased().contains){
-            lastWarm=now;post("warm")
+
+final class Bar: NSPanel {
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { false }
+  override func cancelOperation(_ sender: Any?) { controller.stop() }
+}
+typealias Reply = [String: Any]
+final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+  let panel = Bar(
+    contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+    defer: false)
+  let bar = NSVisualEffectView()
+  let orb = Orb(frame: NSRect(x: 0, y: 24, width: 58, height: 58))
+  let field = NSTextField()
+  let headline = NSTextField(labelWithString: "")
+  let mic = NSButton()
+  let close = NSButton()
+  let halt = NSButton()
+  let submit = NSButton()
+  let phoneButton = NSButton()
+  lazy var mirror = Mirror()
+  @objc func toggleMirror() {
+    if mirror.isVisible { mirror.hide() } else { mirror.show() }
+  }
+  let speech = Speech()
+  let runtime = Runtime()
+  var testing = false
+  var lastWarm = 0.0
+  private var latestEpoch = 0
+  private var tracking = 0
+  private var responseText = ""
+  private var appliedMirror: Int?
+  private var seenStatus = ""
+  private var voiceClock: NSObjectProtocol?
+  private var partials = [Data]()
+  private func mirrorUpdate(_ reply: Reply) {
+    guard let show = reply["mirror"] as? Bool else { return }
+    let epoch = reply["epoch"] as? Int ?? latestEpoch
+    guard appliedMirror != epoch else { return }
+    appliedMirror = epoch
+    if show { mirror.show() } else { mirror.hide() }
+  }
+  func monitor() {
+    tracking += 1
+    let stamp = tracking
+    func poll() {
+      guard stamp == tracking else { return }
+      post("status") { [weak self] status in
+        guard let self, stamp == self.tracking else { return }
+        if let epoch = status["epoch"] as? Int, epoch >= self.latestEpoch,
+          let phase = status["phase"] as? String,
+          ["thinking", "acting", "observed", "responding"].contains(phase),
+          let message = status["message"] as? String
+        {
+          self.latestEpoch = epoch
+          self.mirrorUpdate(status)
+          if self.seenStatus != message {
+            self.indicate(message)
+            self.seenStatus = message
+          }
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { poll() }
+      }
     }
-    func applicationWillTerminate(_ notification:Notification){speech.stop();runtime.stop()}
-    let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-    var key:EventHotKeyRef?
-    var generation=0
-    var revision=0
-    var anim:Timer?
-    var active = Set<String>()
-    var listening = false
-    var working = false
-    var origin:String {"http://127.0.0.1:18280"}
-    func post(_ path:String,_ body:Data=Data(),_ type:String="application/json",_ reply:((Reply)->Void)?=nil){
-        var req=URLRequest(url:URL(string:origin+"/api/"+path)!)
-        req.httpMethod="POST";req.httpBody=body
-        req.setValue(origin,forHTTPHeaderField:"Origin")
-        req.setValue("local",forHTTPHeaderField:"X-VeloTap")
-        req.setValue(type,forHTTPHeaderField:"Content-Type")
-        URLSession.shared.dataTask(with:req){ data,_,_ in
-            let obj = data.flatMap{try? JSONSerialization.jsonObject(with:$0) as? Reply}
-            DispatchQueue.main.async {reply?(obj ?? ["error":"连接中断，请检查执行结果"])}
-        }.resume()
+    seenStatus = ""
+    poll()
+  }
+  @objc func lastReply() {
+    guard !responseText.isEmpty else { return }
+    let dialog = NSAlert()
+    dialog.messageText = "搭手 · 最近回复"
+    dialog.informativeText = responseText
+    dialog.addButton(withTitle: "关闭")
+    dialog.runModal()
+  }
+  @objc func freshSession() {
+    stop()
+    responseText = ""
+    post("reset") { [weak self] _ in self?.show() }
+  }
+  func releaseClock() {
+    if let token = voiceClock {
+      ProcessInfo.processInfo.endActivity(token)
+      voiceClock = nil
     }
-    func button(_ b:NSButton,_ icon:String,_ hint:String,_ sel:Selector){
-        b.image = NSImage(systemSymbolName:icon,accessibilityDescription:hint)
-        b.toolTip=hint;b.target=self;b.action=sel;b.isBordered=false;b.imagePosition = .imageOnly
-        b.contentTintColor = .secondaryLabelColor
+  }
+  func controlTextDidChange(_ obj: Notification) {
+    let now = ProcessInfo.processInfo.systemUptime
+    if now - lastWarm > 2 {
+      lastWarm = now
+      post("warm")
     }
-    func applicationDidFinishLaunching(_ notification:Notification) {
-        panel.level = .floating; panel.backgroundColor = .clear;panel.isOpaque=false
-        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
-        panel.hidesOnDeactivate=false;panel.hasShadow=true;panel.isFloatingPanel=true
-        panel.isMovableByWindowBackground=true
-        let root = NSView(frame:NSRect(x:0,y:0,width:306,height:54))
-        root.wantsLayer=true;panel.contentView=root
-        bar.material = .popover;bar.blendingMode = .behindWindow;bar.state = .active
-        bar.wantsLayer=true;bar.layer?.masksToBounds=true
-        field.delegate=self;field.isBordered=false;field.focusRingType = .none;field.drawsBackground=false
-        field.placeholderString="说话或输入指令";field.font = .systemFont(ofSize:14)
-        field.target=self;field.action = #selector(enter)
-        field.cell?.isScrollable=true;field.usesSingleLineMode=true
-        headline.font = .systemFont(ofSize:12,weight:.medium)
-        headline.lineBreakMode = .byTruncatingTail
-        button(phoneButton,"iphone","显示或隐藏 iPhone",#selector(toggleMirror))
-        button(mic,"mic","点按连续听，按住 ⌥ 点击录整句",#selector(toggleMic))
-        button(close,"xmark.circle.fill","收起搭手",#selector(toggle))
-        close.wantsLayer=true;close.layer?.backgroundColor=NSColor.windowBackgroundColor.cgColor
-        close.layer?.cornerRadius=9
-        close.image=NSImage(systemSymbolName:"xmark",accessibilityDescription:"收起")?.withSymbolConfiguration(.init(pointSize:9,weight:.semibold))
-        button(halt,"stop.circle.fill","停止",#selector(stop))
-        halt.contentTintColor = .labelColor
-        button(submit,"arrow.up.circle.fill","提交整句",#selector(sendRecording))
-        submit.contentTintColor = .systemBlue;submit.keyEquivalent="\r"
-        [field,headline,mic,halt,submit,phoneButton].forEach{bar.addSubview($0)}
-        [orb,bar,close].forEach{root.addSubview($0)}
-        item.button?.image=NSImage(systemSymbolName:"waveform.circle",accessibilityDescription:"搭手")
-        let menu=NSMenu()
-        for (name,sel) in [("显示或收起搭手    ⌃⌥空格",#selector(toggle)),("开始或结束语音",#selector(toggleMic)),("录完整句，手动提交",#selector(manualMic)),("显示或隐藏 iPhone",#selector(toggleMirror)),("打开控制台",#selector(consolePage)),("停止",#selector(stop)),("退出悬浮窗",#selector(quit))] {
-            let action=menu.addItem(withTitle:name,action:sel,keyEquivalent:"");action.target=self
+  }
+  func applicationWillTerminate(_ notification: Notification) {
+    speech.stop()
+    releaseClock()
+    runtime.stop()
+  }
+  let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+  var key: EventHotKeyRef?
+  var generation = 0
+  var revision = 0
+  var anim: Timer?
+  var active = Set<String>()
+  var listening = false
+  var working = false
+  var origin: String { "http://127.0.0.1:18280" }
+  func post(
+    _ path: String, _ body: Data = Data(), _ type: String = "application/json",
+    _ reply: ((Reply) -> Void)? = nil
+  ) {
+    var req = URLRequest(url: URL(string: origin + "/api/" + path)!)
+    req.httpMethod = "POST"
+    req.httpBody = body
+    req.timeoutInterval = 3600
+    req.setValue(origin, forHTTPHeaderField: "Origin")
+    req.setValue("local", forHTTPHeaderField: "X-VeloTap")
+    req.setValue(type, forHTTPHeaderField: "Content-Type")
+    URLSession.shared.dataTask(with: req) { data, _, _ in
+      let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? Reply }
+      DispatchQueue.main.async { reply?(obj ?? ["error": "连接中断，请检查执行结果"]) }
+    }.resume()
+  }
+  func button(_ b: NSButton, _ icon: String, _ hint: String, _ sel: Selector) {
+    b.image = NSImage(systemSymbolName: icon, accessibilityDescription: hint)
+    b.toolTip = hint
+    b.target = self
+    b.action = sel
+    b.isBordered = false
+    b.imagePosition = .imageOnly
+    b.contentTintColor = .secondaryLabelColor
+  }
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    panel.level = .floating
+    panel.backgroundColor = .clear
+    panel.isOpaque = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    panel.hidesOnDeactivate = false
+    panel.hasShadow = true
+    panel.isFloatingPanel = true
+    panel.isMovableByWindowBackground = true
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: 306, height: 54))
+    root.wantsLayer = true
+    panel.contentView = root
+    bar.material = .popover
+    bar.blendingMode = .behindWindow
+    bar.state = .active
+    bar.wantsLayer = true
+    bar.layer?.masksToBounds = true
+    field.delegate = self
+    field.isBordered = false
+    field.focusRingType = .none
+    field.drawsBackground = false
+    field.placeholderString = "想让我做什么？"
+    field.font = .systemFont(ofSize: 14)
+    field.target = self
+    field.action = #selector(enter)
+    field.cell?.isScrollable = true
+    field.usesSingleLineMode = true
+    headline.font = .systemFont(ofSize: 12, weight: .medium)
+    headline.lineBreakMode = .byTruncatingTail
+    button(phoneButton, "iphone", "显示或隐藏 iPhone", #selector(toggleMirror))
+    button(mic, "mic", "点按连续听，按住 ⌥ 点击录整句", #selector(toggleMic))
+    button(close, "xmark.circle.fill", "收起搭手", #selector(toggle))
+    close.wantsLayer = true
+    close.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    close.layer?.cornerRadius = 9
+    close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "收起")?
+      .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+    button(halt, "stop.circle.fill", "停止", #selector(stop))
+    halt.contentTintColor = .labelColor
+    button(submit, "arrow.up.circle.fill", "提交整句", #selector(sendRecording))
+    submit.contentTintColor = .systemBlue
+    submit.keyEquivalent = "\r"
+    [field, headline, mic, halt, submit, phoneButton].forEach { bar.addSubview($0) }
+    [orb, bar, close].forEach { root.addSubview($0) }
+    item.button?.image = NSImage(
+      systemSymbolName: "waveform.circle", accessibilityDescription: "搭手")
+    let menu = NSMenu()
+    for (name, sel) in [
+      ("显示或收起搭手    ⌃⌥空格", #selector(toggle)), ("开始或结束语音", #selector(toggleMic)),
+      ("录完整句，手动提交", #selector(manualMic)), ("显示或隐藏 iPhone", #selector(toggleMirror)),
+      ("查看最近回复", #selector(lastReply)), ("新对话", #selector(freshSession)),
+      ("打开控制台", #selector(consolePage)), ("停止", #selector(stop)), ("退出悬浮窗", #selector(quit)),
+    ] {
+      let action = menu.addItem(withTitle: name, action: sel, keyEquivalent: "")
+      action.target = self
+    }
+    item.menu = menu
+    var event = EventTypeSpec(
+      eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(
+      GetApplicationEventTarget(),
+      { _, _, _ in
+        controller.toggle()
+        return noErr
+      }, 1, &event, nil, nil)
+    let registered = RegisterEventHotKey(
+      UInt32(kVK_Space), UInt32(controlKey | optionKey),
+      EventHotKeyID(signature: 0x5348_4431, id: 1), GetApplicationEventTarget(), 0, &key)
+    if registered != noErr { menu.items[0].title = "显示或收起搭手" }
+    speech.level = { [weak self] v in self?.orb.amount = v }
+    speech.onSection = { [weak self] chunk in self?.partials.append(chunk) }
+    speech.onChunk = { [weak self] data, id in
+      guard let self else { return }
+      let mark = self.generation
+      let packet =
+        self.partials.isEmpty ? data : self.partials.reduce(into: Data()) { $0.append($1) } + data
+      self.post("prepare/" + id, packet, "audio/wav") { [weak self] reply in
+        guard let self, mark == self.generation, self.active.remove(id) != nil else { return }
+        self.finish(reply)
+      }
+    }
+    speech.end = { [weak self] key, confirm, _ in
+      guard let self else { return }
+      if confirm {
+        self.partials.removeAll()
+        self.active.insert(key)
+        self.indicate("正在听你说")
+        self.monitor()
+      }
+      self.post("end/" + key, Data((confirm ? "confirm" : "cancel").utf8), "text/plain") {
+        [weak self] res in
+        guard let self, confirm, res["accepted"] as? Bool != true, self.active.remove(key) != nil
+        else { return }
+        self.finish(["error": "语音确认超时，请核对结果"])
+      }
+    }
+    if let idx = CommandLine.arguments.firstIndex(of: "--proof"),
+      CommandLine.arguments.count > idx + 1
+    {
+      let folder = CommandLine.arguments[idx + 1]
+      show()
+      capture(folder + "/idle.png")
+      indicate("手机打开秒表")
+      capture(folder + "/active.png")
+      NSApp.terminate(nil)
+      return
+    }
+    if CommandLine.arguments.contains("--demo") {
+      testing = true
+      show()
+      field.stringValue = "电脑打开计算器，同时手机打开秒表"
+      enter()
+      return
+    }
+    show()
+    if CommandLine.arguments.contains("--show-phone") { mirror.show() }
+    post("info") { [weak self] reply in
+      guard let self, reply["service"] as? String != "sidehand" else { return }
+      if reply["profiles"] != nil {
+        self.finish(["error": "请先关闭旧版服务"])
+        return
+      }
+      do {
+        try self.runtime.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+          self.post("info") { r in
+            if r["service"] as? String != "sidehand" { self.finish(["error": "服务未启动，请检查端口"]) }
+          }
         }
-        item.menu=menu
-        var event=EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(),{_,_,_ in controller.toggle();return noErr},1,&event,nil,nil)
-        let registered=RegisterEventHotKey(UInt32(kVK_Space),UInt32(controlKey | optionKey),EventHotKeyID(signature:0x53484431,id:1),GetApplicationEventTarget(),0,&key)
-        if registered != noErr {menu.items[0].title="显示或收起搭手"}
-        speech.level = { [weak self] v in self?.orb.amount=v }
-        speech.onChunk = { [weak self] data,id in
-            guard let self else{return}
-            let mark=self.generation
-            self.post("prepare/"+id,data,"audio/wav"){ [weak self] reply in
-                guard let self, mark==self.generation,self.active.remove(id) != nil else{return}
-                self.finish(reply)
-            }
+      } catch { self.finish(["error": "无法启动本地服务"]) }
+    }
+  }
+  func capture(_ path: String) {
+    guard let v = panel.contentView else { return }
+    v.layoutSubtreeIfNeeded()
+    v.displayIfNeeded()
+    if let bitmap = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+      v.cacheDisplay(in: v.bounds, to: bitmap)
+      try? bitmap.representation(using: .png, properties: [:])?.write(
+        to: URL(fileURLWithPath: path))
+    }
+  }
+  func place(_ width: CGFloat, _ height: CGFloat) {
+    let screen = panel.screen ?? NSScreen.main!
+    let bounds = screen.visibleFrame
+    let x = panel.isVisible ? panel.frame.midX : bounds.midX
+    let top = panel.isVisible ? panel.frame.maxY : bounds.maxY - 12
+    panel.setFrame(
+      NSRect(
+        x: min(max(x - width / 2, bounds.minX), bounds.maxX - width), y: top - height, width: width,
+        height: height), display: true)
+  }
+  func show() {
+    revision += 1
+    anim?.invalidate()
+    anim = nil
+    place(306, 54)
+    phoneButton.isHidden = false
+    submit.isHidden = true
+    orb.isHidden = true
+    headline.isHidden = true
+    halt.isHidden = true
+    close.isHidden = false
+    field.isHidden = false
+    mic.isHidden = false
+    bar.frame = NSRect(x: 8, y: 3, width: 290, height: 44)
+    bar.layer?.cornerRadius = 22
+    bar.layer?.borderWidth = 1.2
+    bar.layer?.borderColor = NSColor.systemBlue.withAlphaComponent(0.32).cgColor
+    field.frame = NSRect(x: 18, y: 12, width: 199, height: 20)
+    phoneButton.frame = NSRect(x: 220, y: 7, width: 30, height: 30)
+    mic.frame = NSRect(x: 250, y: 7, width: 30, height: 30)
+    close.frame = NSRect(x: 2, y: 33, width: 18, height: 18)
+    if !panel.isVisible || panel.isKeyWindow {
+      panel.makeKeyAndOrderFront(nil)
+      panel.makeFirstResponder(field)
+    } else {
+      panel.orderFrontRegardless()
+    }
+  }
+  func indicate(_ text: String) {
+    revision += 1
+    phoneButton.isHidden = true
+    field.isHidden = true
+    mic.isHidden = true
+    close.isHidden = true
+    headline.isHidden = false
+    halt.isHidden = false
+    orb.isHidden = false
+    headline.stringValue = text
+    headline.toolTip = text
+    let extra: CGFloat = speech.manual ? 26 : 0
+    submit.isHidden = !speech.manual
+    let w = min(364, max(84, ceil(headline.intrinsicContentSize.width) + 45 + extra))
+    submit.frame = NSRect(x: w - 52, y: 2, width: 23, height: 23)
+    place(w + 10, 88)
+    bar.frame = NSRect(x: 5, y: 2, width: w, height: 27)
+    bar.layer?.cornerRadius = 13.5
+    bar.layer?.borderWidth = 0.6
+    bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.42).cgColor
+    headline.frame = NSRect(x: 12, y: 6, width: w - 40 - extra, height: 16)
+    halt.frame = NSRect(x: w - 26, y: 2, width: 23, height: 23)
+    orb.frame.origin = NSPoint(x: (w + 10 - 58) / 2, y: 26)
+    if anim == nil {
+      anim = Timer.scheduledTimer(withTimeInterval: 1 / 24, repeats: true) { [weak self] _ in
+        self?.orb.needsDisplay = true
+      }
+    }
+    panel.orderFrontRegardless()
+  }
+  func finish(_ result: Reply) {
+    if result["superseded"] as? Bool == true { return }
+    tracking += 1
+    working = false
+    mirrorUpdate(result)
+    if testing {
+      print(String(data: try! JSONSerialization.data(withJSONObject: result), encoding: .utf8)!)
+      NSApp.terminate(nil)
+      return
+    }
+    if result["stopped"] as? Bool == true {
+      stop()
+      return
+    }
+    let records = result["steps"] as? [Reply] ?? [result]
+    let summary = records.compactMap { row -> String? in
+      guard let target = row["target"] as? String ?? row["opened"] as? String else { return nil }
+      return (row["device"] as? String ?? "") + " " + target
+    }.joined(separator: " · ")
+    let error = result["error"] as? String
+    let text = error ?? result["answer"] as? String ?? (summary.isEmpty ? "请检查执行结果" : summary)
+    responseText = text
+    indicate(
+      text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "\n", with: " "))
+    if result["speech"] as? Bool == true, let heard = result["command"] as? String {
+      headline.toolTip = "听到「" + heard + "」  ·  " + headline.stringValue
+    }
+    let stamp = revision
+    DispatchQueue.main.asyncAfter(deadline: .now() + (error == nil ? 4.0 : 5.0)) { [weak self] in
+      guard let self, self.revision == stamp else { return }
+      if self.listening { self.indicate("正在听") } else { self.show() }
+    }
+  }
+  @objc func enter() {
+    let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, !working else { return }
+    field.stringValue = ""
+    let mark = generation
+    working = true
+    indicate(text)
+    monitor()
+    post("text", try! JSONSerialization.data(withJSONObject: ["text": text]), "application/json") {
+      [weak self] reply in
+      guard let self, self.generation == mark else { return }
+      self.finish(reply)
+    }
+  }
+  func control(_ control: NSControl, textView: NSTextView, doCommandBy cmd: Selector) -> Bool {
+    if cmd == #selector(NSResponder.cancelOperation(_:)) {
+      stop()
+      panel.orderOut(nil)
+      return true
+    }
+    return false
+  }
+  @objc func stop() {
+    generation += 1
+    tracking += 1
+    active.removeAll()
+    partials.removeAll()
+    listening = false
+    working = false
+    releaseClock()
+    speech.stop()
+    mirror.hide()
+    post("stop")
+    show()
+  }
+  @objc func toggle() {
+    if panel.isVisible {
+      stop()
+      panel.orderOut(nil)
+    } else {
+      show()
+    }
+  }
+  @objc func sendRecording() {
+    guard listening, speech.manual else { return }
+    let data = speech.takeRecording()
+    let overflow = speech.overflow
+    speech.stop()
+    listening = false
+    releaseClock()
+    guard let data else {
+      finish(["error": overflow ? "录音超过 16 秒，未执行" : "未听清，未执行"])
+      return
+    }
+    working = true
+    indicate("正在处理整句")
+    monitor()
+    let mark = generation
+    post("voice", data, "audio/wav") { [weak self] reply in
+      guard let self, self.generation == mark else { return }
+      self.finish(reply)
+    }
+  }
+  @objc func manualMic() {
+    if listening { stop() }
+    startListening(manual: true)
+  }
+  @objc func toggleMic() {
+    if listening {
+      stop()
+      return
+    }
+    startListening(manual: NSEvent.modifierFlags.contains(.option))
+  }
+  func startListening(manual: Bool) {
+    guard !working else { return }
+    let stamp = generation
+    AVCaptureDevice.requestAccess(for: .audio) { granted in
+      DispatchQueue.main.async {
+        guard self.generation == stamp, !self.listening else { return }
+        guard granted else {
+          self.finish(["error": "请允许搭手使用麦克风"])
+          return
         }
-        speech.end = { [weak self] key,confirm,_ in
-            guard let self else{return}
-            if confirm{self.active.insert(key);self.indicate("正在处理")}
-            self.post("end/"+key,Data((confirm ? "confirm":"cancel").utf8),"text/plain"){ [weak self] res in
-                guard let self,confirm,res["accepted"] as? Bool != true,self.active.remove(key) != nil else{return}
-                self.finish(["error":"语音确认超时，请核对结果"])
-            }
-        }
-        if let idx=CommandLine.arguments.firstIndex(of:"--proof"),CommandLine.arguments.count>idx+1 {
-            let folder=CommandLine.arguments[idx+1]
-            show()
-            capture(folder+"/idle.png")
-            indicate("手机打开秒表")
-            capture(folder+"/active.png")
-            NSApp.terminate(nil);return
-        }
-        if CommandLine.arguments.contains("--demo") {
-            testing=true;show()
-            field.stringValue="电脑打开计算器，同时手机打开秒表"
-            enter();return
-        }
-        show()
-        if CommandLine.arguments.contains("--show-phone"){mirror.show()}
-        post("info") { [weak self] reply in
-            guard let self,reply["service"] as? String != "sidehand" else{return}
-            if reply["profiles"] != nil {self.finish(["error":"请先关闭旧版服务"]);return}
-            do {
-                try self.runtime.start()
-                DispatchQueue.main.asyncAfter(deadline:.now()+1.5){
-                    self.post("info"){r in
-                        if r["service"] as? String != "sidehand" { self.finish(["error":"服务未启动，请检查端口"]) }
-                    }
-                }
-            }catch {self.finish(["error":"无法启动本地服务"])}
-        }
+        do {
+          try self.speech.start()
+          self.speech.manual = manual
+          self.voiceClock = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep], reason: "持续聆听语音")
+          self.post("warm")
+          self.listening = true
+          self.indicate(manual ? "说完点 ↑ 提交" : "正在听")
+        } catch { self.finish(["error": "麦克风不可用"]) }
+      }
     }
-    func capture(_ path:String){
-        guard let v=panel.contentView else{return}
-        v.layoutSubtreeIfNeeded();v.displayIfNeeded()
-        if let bitmap=v.bitmapImageRepForCachingDisplay(in:v.bounds){
-            v.cacheDisplay(in:v.bounds,to:bitmap)
-            try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path))
-        }
-    }
-    func place(_ width:CGFloat,_ height:CGFloat) {
-        let screen=panel.screen ?? NSScreen.main!
-        let bounds=screen.visibleFrame
-        let x=panel.isVisible ? panel.frame.midX:bounds.midX
-        let top=panel.isVisible ? panel.frame.maxY:bounds.maxY-12
-        panel.setFrame(NSRect(x:min(max(x-width/2,bounds.minX),bounds.maxX-width),y:top-height,width:width,height:height),display:true)
-    }
-    func show(){
-        revision+=1; anim?.invalidate();anim=nil
-        place(306,54)
-        phoneButton.isHidden=false;submit.isHidden=true;orb.isHidden=true;headline.isHidden=true;halt.isHidden=true
-        close.isHidden=false;field.isHidden=false;mic.isHidden=false
-        bar.frame=NSRect(x:8,y:3,width:290,height:44);bar.layer?.cornerRadius=22
-        bar.layer?.borderWidth=1.2;bar.layer?.borderColor=NSColor.systemBlue.withAlphaComponent(0.32).cgColor
-        field.frame=NSRect(x:18,y:12,width:199,height:20)
-        phoneButton.frame=NSRect(x:220,y:7,width:30,height:30)
-        mic.frame=NSRect(x:250,y:7,width:30,height:30)
-        close.frame=NSRect(x:2,y:33,width:18,height:18)
-        if !panel.isVisible || panel.isKeyWindow {panel.makeKeyAndOrderFront(nil);panel.makeFirstResponder(field)}else{panel.orderFrontRegardless()}
-    }
-    func indicate(_ text:String){
-        revision+=1
-        phoneButton.isHidden=true;field.isHidden=true;mic.isHidden=true;close.isHidden=true
-        headline.isHidden=false;halt.isHidden=false;orb.isHidden=false
-        headline.stringValue=text;headline.toolTip=text
-        let extra:CGFloat=speech.manual ? 26:0
-        submit.isHidden = !speech.manual
-        let w=min(364,max(84,ceil(headline.intrinsicContentSize.width)+45+extra))
-        submit.frame=NSRect(x:w-52,y:2,width:23,height:23)
-        place(w+10,88)
-        bar.frame=NSRect(x:5,y:2,width:w,height:27);bar.layer?.cornerRadius=13.5
-        bar.layer?.borderWidth=0.6;bar.layer?.borderColor=NSColor.white.withAlphaComponent(0.42).cgColor
-        headline.frame=NSRect(x:12,y:6,width:w-40-extra,height:16)
-        halt.frame=NSRect(x:w-26,y:2,width:23,height:23)
-        orb.frame.origin=NSPoint(x:(w+10-58)/2,y:26)
-        if anim==nil {
-            anim=Timer.scheduledTimer(withTimeInterval:1/24,repeats:true){ [weak self] _ in self?.orb.needsDisplay=true }
-        }
-        panel.orderFrontRegardless()
-    }
-    func finish(_ result:Reply) {
-        working=false
-        if testing{
-            print(String(data:try! JSONSerialization.data(withJSONObject:result),encoding:.utf8)!)
-            NSApp.terminate(nil);return
-        }
-        if result["stopped"] as? Bool==true {stop();return}
-        let records=result["steps"] as? [Reply] ?? [result]
-        let summary=records.compactMap{ row -> String? in
-            guard let target=row["target"] as? String ?? row["opened"] as? String else{return nil}
-            return (row["device"] as? String ?? "")+" "+target
-        }.joined(separator:" · ")
-        let error=result["error"] as? String
-        indicate(error ?? (summary.isEmpty ? "请检查执行结果":summary))
-        if result["speech"] as? Bool==true,let heard=result["command"] as? String {
-            headline.toolTip="听到「"+heard+"」  ·  "+headline.stringValue
-        }
-        let stamp=revision
-        DispatchQueue.main.asyncAfter(deadline:.now()+(error==nil ? 1.35:3.5)){[weak self] in
-            guard let self,self.revision==stamp else{return}
-            if self.listening {self.indicate("正在听")}else{self.show()}
-        }
-    }
-    @objc func enter(){
-        let text=field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !text.isEmpty,!working else{return}
-        field.stringValue="";let mark=generation
-        working=true;indicate(text)
-        post("text",try! JSONSerialization.data(withJSONObject:["text":text]),"application/json"){[weak self] reply in
-            guard let self,self.generation==mark else{return};self.finish(reply)
-        }
-    }
-    func control(_ control:NSControl,textView:NSTextView,doCommandBy cmd:Selector)->Bool{
-        if cmd == #selector(NSResponder.cancelOperation(_:)){stop();panel.orderOut(nil);return true}
-        return false
-    }
-    @objc func stop(){
-        generation+=1;active.removeAll();listening=false;working=false
-        speech.stop();mirror.hide();post("stop");show()
-    }
-    @objc func toggle(){
-        if panel.isVisible { stop();panel.orderOut(nil) }else{show()}
-    }
-    @objc func sendRecording(){
-        guard listening,speech.manual else{return}
-        let data=speech.takeRecording(),overflow=speech.overflow
-        speech.stop();listening=false
-        guard let data else {finish(["error":overflow ? "录音超过 16 秒，未执行":"未听清，未执行"]);return}
-        working=true;indicate("正在处理整句")
-        let mark=generation
-        post("voice",data,"audio/wav"){ [weak self] reply in
-            guard let self,self.generation==mark else{return}
-            self.finish(reply)
-        }
-    }
-    @objc func manualMic(){
-        if listening {stop()}
-        startListening(manual:true)
-    }
-    @objc func toggleMic(){
-        if listening{stop();return}
-        startListening(manual:NSEvent.modifierFlags.contains(.option))
-    }
-    func startListening(manual:Bool){
-        guard !working else{return}
-        let stamp=generation
-        AVCaptureDevice.requestAccess(for:.audio){ granted in
-            DispatchQueue.main.async {
-                guard self.generation==stamp,!self.listening else{return}
-                guard granted else {self.finish(["error":"请允许搭手使用麦克风"]);return}
-                do {
-                    try self.speech.start();self.speech.manual=manual
-                    self.post("warm");self.listening=true
-                    self.indicate(manual ? "说完点 ↑ 提交":"正在听")
-                }
-                catch {self.finish(["error":"麦克风不可用"])}
-            }
-        }
-    }
-    @objc func consolePage(){NSWorkspace.shared.open(URL(string:origin+"/")!)}
-    @objc func quit(){stop();NSApp.terminate(nil)}
+  }
+  @objc func consolePage() { NSWorkspace.shared.open(URL(string: origin + "/")!) }
+  @objc func quit() {
+    stop()
+    NSApp.terminate(nil)
+  }
 }
 let app = NSApplication.shared
 let controller = Controller()
 app.setActivationPolicy(.accessory)
-app.delegate=controller
+app.delegate = controller
 app.run()

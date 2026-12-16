@@ -148,6 +148,122 @@ pub fn viewport(raw: &Value) -> Result<Viewport> {
     Ok((id, w, h, items))
 }
 
+fn screen(raw: &Value) -> Result<roxmltree::Document<'_>> {
+    let doc = roxmltree::Document::parse(raw.as_str().context("无法读取页面")?)?;
+    ensure!(
+        !doc.descendants()
+            .any(|n| n.has_tag_name("XCUIElementTypeSecureTextField")),
+        "安全输入界面，请在手机处理"
+    );
+    Ok(doc)
+}
+
+fn visible_nodes<'a>(
+    doc: &'a roxmltree::Document<'a>,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'a>> {
+    let app = doc.root_element();
+    let dim = |node: roxmltree::Node<'_, '_>, key: &str| {
+        node.attribute(key)
+            .and_then(|n| n.parse::<i32>().ok())
+            .unwrap_or(-1)
+    };
+    let (width, height) = (dim(app, "width"), dim(app, "height"));
+    app.descendants().filter(move |n| {
+        if !n.is_element() || n.attribute("visible") == Some("false") {
+            return false;
+        }
+        let (x, y, w, h) = (
+            dim(*n, "x"),
+            dim(*n, "y"),
+            dim(*n, "width"),
+            dim(*n, "height"),
+        );
+        (0..width).contains(&x)
+            && (0..height).contains(&y)
+            && w > 0
+            && h > 0
+            && x.saturating_add(w / 2) < width
+            && y.saturating_add(h / 2) < height
+    })
+}
+pub fn elements(raw: &Value) -> Result<Vec<Value>> {
+    let doc = screen(raw)?;
+    let mut rows = Vec::new();
+    for node in visible_nodes(&doc) {
+        let role = node.tag_name().name().trim_start_matches("XCUIElementType");
+        let label = node.attribute("label").unwrap_or_default().trim();
+        if label.is_empty()
+            || matches!(
+                role,
+                "Window" | "Application" | "Other" | "Keyboard" | "Key"
+            )
+        {
+            continue;
+        }
+        rows.push(serde_json::json!([role, label]));
+    }
+    Ok(rows)
+}
+pub fn point(raw: &Value, label: &str) -> Result<(u32, u32)> {
+    let doc = screen(raw)?;
+    ensure!(
+        !doc.descendants()
+            .any(|n| n.has_tag_name("XCUIElementTypeAlert")
+                || n.has_tag_name("XCUIElementTypeSheet")),
+        "有系统弹窗，请先处理"
+    );
+    let mut matches = visible_nodes(&doc).filter(|n| {
+        n.attribute("enabled") == Some("true")
+            && matches!(
+                n.tag_name().name().trim_start_matches("XCUIElementType"),
+                "Button"
+                    | "Link"
+                    | "StaticText"
+                    | "Cell"
+                    | "TextField"
+                    | "SearchField"
+                    | "Switch"
+                    | "TextView"
+            )
+            && n.attribute("label")
+                .is_some_and(|l| l.trim().eq_ignore_ascii_case(label))
+    });
+    let n = matches.next().context("没有找到可见元素")?;
+    ensure!(matches.next().is_none(), "同名元素不唯一，未点击");
+    let v = |k: &str| {
+        n.attribute(k)
+            .and_then(|s| s.parse::<u32>().ok())
+            .context("无位置")
+    };
+    Ok((v("x")? + v("width")? / 2, v("y")? + v("height")? / 2))
+}
+pub fn editable(raw: &Value) -> Result<()> {
+    let doc = screen(raw)?;
+    ensure!(
+        doc.descendants()
+            .any(|n| n.has_tag_name("XCUIElementTypeKeyboard"))
+            && visible_nodes(&doc).any(|n| matches!(
+                n.tag_name().name(),
+                "XCUIElementTypeTextField"
+                    | "XCUIElementTypeTextView"
+                    | "XCUIElementTypeSearchField"
+            )),
+        "请先聚焦普通输入框"
+    );
+    Ok(())
+}
+pub fn contains_input(raw: &Value, text: &str) -> bool {
+    screen(raw).is_ok_and(|doc| {
+        visible_nodes(&doc).any(|n| {
+            matches!(
+                n.tag_name().name(),
+                "XCUIElementTypeTextField"
+                    | "XCUIElementTypeTextView"
+                    | "XCUIElementTypeSearchField"
+            ) && n.attribute("value").is_some_and(|v| v.contains(text))
+        })
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

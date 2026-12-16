@@ -94,12 +94,21 @@ async fn frame(State(e): App, headers: axum::http::HeaderMap) -> Response {
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
+    let warm = e.clone();
+    tokio::spawn(async move {
+        if warm.agent.warm().await.is_err() {
+            eprintln!("ChatGPT 预热未完成，下一条消息将重新连接");
+        }
+    });
     let app=Router::new()
      .route("/",get(||async{Html(include_str!("../static/index.html"))}))
      .route("/app.js",get(||async{([("content-type","text/javascript")],include_str!("../static/app.js"))}))
      .route("/listen.js",get(||async{([("content-type","text/javascript")],include_str!("../static/listen.js"))}))
      .route("/style.css",get(||async{([("content-type","text/css")],include_str!("../static/style.css"))}))
      .route("/api/frame",post(frame))
+     .route("/api/status",post(|State(e):App|async move{Json(e.agent.status())}))
+     .route("/api/reset",post(|State(e):App|async move{e.stop();e.agent.reset().await;Json(json!({"reset":true}))}))
+     .route("/api/desktop",post(|State(e):App|async move{output(e.desktop.run("front").await)}))
      .route("/api/context",post(|State(e):App|async move{output(e.environment().await)}))
      .route("/api/warm",post(|State(e):App|async move{
          if e.phone.permit().is_ok(){e.feed.wake();}
@@ -124,7 +133,7 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
         Json(json!({"accepted":e.pending.finish(&id,b.as_ref()==b"confirm")}))
      }))
      .route("/api/voice",post(|State(e):App,b:Bytes|async move{output(e.run(String::new(),Some(b.to_vec())).await)}))
-     .layer(DefaultBodyLimit::max(512000))
+     .layer(DefaultBodyLimit::max(32*1024*1024))
      .layer(middleware::from_fn(guard)).with_state(e);
     let address = tokio::net::TcpListener::bind(ADDR).await?;
     eprintln!("Sidehand  http://{ADDR}  ·  Ctrl-C to disconnect");

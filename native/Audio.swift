@@ -19,6 +19,7 @@ final class Speech {
     else { return nil }
     return Self.wav(samples)
   }
+  var onSection: ((Data) -> Void)?
   var onChunk: ((Data, String) -> Void)?
   var end: ((String, Bool, Double) -> Void)?
   var level: ((CGFloat) -> Void)?
@@ -114,12 +115,25 @@ final class Speech {
     // the last syllable, but keep the entire buffer until confirmation.
     let long = samples.count / 512 - quiet >= 48
     let hold = long ? 16 : 10
-    if quiet == hold - 6 && voiced >= 4 && samples.count < 494 * 512 {
+    // An ASR window is not an end of turn. Split at the quietest
+    // 32 ms frame in the last two seconds and submit all parts together.
+    if samples.count >= 465 * 512 && quiet == 0 {
+      let cut =
+        (400..<464).min { a, b in
+          func power(_ k: Int) -> Int64 {
+            samples[(k * 512)..<((k + 1) * 512)].reduce(0) { $0 + Int64($1) * Int64($1) }
+          }
+          return power(a) < power(b)
+        }! * 512
+      onSection?(Self.wav(Array(samples.prefix(cut))))
+      samples.removeFirst(cut)
+    }
+    if quiet == hold - 6 && voiced >= 4 {
       let key = UUID().uuidString
       ticket = key
       onChunk?(Self.wav(samples), key)
     }
-    if quiet >= hold || samples.count >= 499 * 512 {
+    if quiet >= hold {
       if let key = ticket { end?(key, quiet >= hold, lastSound) }
       ticket = nil
       samples.removeAll()

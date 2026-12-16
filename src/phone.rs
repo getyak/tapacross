@@ -168,6 +168,11 @@ impl Phone {
         )
         .await
     }
+    pub async fn type_text(&self, text: &str) -> Result<()> {
+        self.rpc("/wda/keys", Some(json!({"value":[text]})), true)
+            .await?;
+        Ok(())
+    }
     pub async fn tap(&self, x: u32, y: u32) -> Result<()> {
         self.rpc("/actions",Some(json!({"actions":[{"type":"pointer","id":"touch","parameters":{"pointerType":"touch"},"actions":[
               {"type":"pointerMove","duration":0,"origin":"viewport","x":x,"y":y},

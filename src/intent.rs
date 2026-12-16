@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,7 +16,6 @@ pub enum Action {
     Tab(usize),
     Next,
     Previous,
-    Stop,
     Current,
     Options,
     Home,
@@ -42,34 +41,6 @@ fn clean(s: &str) -> String {
         .filter(|c| !c.is_whitespace() && !"。，、,.!！?？".contains(*c))
         .collect()
 }
-// Cross-app changes must be explicit. Validate the entire plan before sending any tap.
-pub fn plan(profiles: &[Profile], text: &str, initial: usize) -> Result<Vec<(usize, Action)>> {
-    let s = text
-        .replace("然后", "再")
-        .replace("接着", "再")
-        .replace("然後", "再");
-    let mut current = initial;
-    let mut steps = vec![];
-    for piece in s.split('再') {
-        if let Some(index) = profiles
-            .iter()
-            .position(|p| p.parse(piece).ok() == Some(Action::Open))
-        {
-            current = index;
-        }
-        let op = profiles
-            .get(current)
-            .context("unknown profile")?
-            .parse(piece)?;
-        steps.push((current, op));
-    }
-    ensure!(
-        steps.len() == 1 || steps.iter().all(|(_, op)| *op != Action::Stop),
-        "含停止指令的组合不执行"
-    );
-    Ok(steps)
-}
-
 impl Profile {
     pub fn load() -> Result<Vec<Self>> {
         match std::env::var("VELOTAP_PROFILE") {
@@ -104,54 +75,6 @@ impl Profile {
             );
         }
         Ok(profile)
-    }
-    pub fn parse(&self, text: &str) -> Result<Action> {
-        let s = clean(text);
-        if matches!(
-            s.as_str(),
-            "停止" | "停下" | "停" | "取消" | "stop" | "cancel" | "别点了" | "暂停"
-        ) {
-            return Ok(Action::Stop);
-        }
-        let mut t = s.as_str();
-        for prefix in [
-            "请",
-            "請",
-            "幫我",
-            "帮我",
-            "please",
-            "打开",
-            "打開",
-            "点击",
-            "切换到",
-            "切到",
-            "看看",
-            "去",
-            "点",
-            "open",
-            "show",
-            "goto",
-            "tap",
-        ] {
-            if let Some(rest) = t.strip_prefix(prefix) {
-                t = rest;
-            }
-        }
-        if matches!(t, "下一个" | "下一個" | "下一个标签" | "下一页" | "next") {
-            return Ok(Action::Next);
-        }
-        if matches!(t, "上一个" | "上一個" | "上一页" | "previous") {
-            return Ok(Action::Previous);
-        }
-        if self.names.iter().any(|a| clean(a) == t) {
-            return Ok(Action::Open);
-        }
-        for (i, labels) in self.tabs.iter().enumerate() {
-            if labels.iter().any(|a| clean(a) == t) {
-                return Ok(Action::Tab(i));
-            }
-        }
-        bail!("无法唯一匹配指令，未点击")
     }
     pub fn layout(&self, root: &Value) -> Result<Layout> {
         let xml = roxmltree::Document::parse(root.as_str().context("missing source")?)?;
@@ -256,40 +179,6 @@ mod tests {
         <XCUIElementTypeButton label="Stopwatch" enabled="true" x="210" y="760" width="42" height="40"/>
         <XCUIElementTypeButton label="World Clock" enabled="true" x="30" y="760" width="42" height="40" value="1"/>
         </XCUIElementTypeTabBar></XCUIElementTypeApplication>"#.into()
-    }
-    #[test]
-    fn language() {
-        assert_eq!(profile().parse("請幫我打開秒錶").ok(), Some(Action::Tab(2)));
-        assert_eq!(profile().parse("请帮我打开秒表。").unwrap(), Action::Tab(2));
-        assert_eq!(profile().parse("Open World Clock").unwrap(), Action::Tab(0));
-        assert_eq!(profile().parse("停止").unwrap(), Action::Stop);
-    }
-    #[test]
-    fn plan_is_parsed_before_dispatch() {
-        let profiles = [
-            profile(),
-            Profile::decode(include_str!("../profiles/store.json")).unwrap(),
-        ];
-        assert_eq!(
-            plan(&profiles, "打开时钟，然后秒表，再世界时钟", 0).unwrap(),
-            [(0, Action::Open), (0, Action::Tab(2)), (0, Action::Tab(0))]
-        );
-        assert_eq!(
-            plan(&profiles, "打开应用商店，再游戏，再打开时钟", 0).unwrap(),
-            [(1, Action::Open), (1, Action::Tab(1)), (0, Action::Open)]
-        );
-        assert!(plan(&profiles, "打开时钟，再游戏", 0).is_err());
-        for s in [
-            "不要打开秒表",
-            "那钟",
-            "世界时钟，再关闭所有闹钟",
-            "打开秒表再停止",
-            "世界时钟秒表",
-            "确认支付",
-            "",
-        ] {
-            assert!(plan(&[profile()], s, 0).is_err(), "{s}");
-        }
     }
     #[test]
     fn geometry_comes_from_app() {

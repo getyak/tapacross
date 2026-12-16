@@ -42,17 +42,32 @@ impl Pending {
 }
 pub struct Engine {
     pub phone: Arc<Phone>,
-    desktop: crate::mac::Desktop,
+    pub(crate) desktop: crate::mac::Desktop,
+    pub(crate) agent: crate::agent::Agent,
     pub profiles: Vec<Profile>,
     pub active: std::sync::atomic::AtomicUsize,
     pub feed: Feed,
     pub pending: Pending,
     // Only one worker can write. Stop never needs to wait for the worker.
     busy: Mutex<()>,
-    dispatched: AtomicU64,
-    epoch: AtomicU64,
+
+    pub(crate) epoch: AtomicU64,
 }
 
+fn wav_sections(mut bytes: &[u8]) -> Result<Vec<&[u8]>> {
+    let mut sections = vec![];
+    while !bytes.is_empty() {
+        ensure!(
+            bytes.len() >= 44 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE",
+            "无效录音"
+        );
+        let n = u32::from_le_bytes(bytes[4..8].try_into()?) as usize + 8;
+        ensure!((44..=512000).contains(&n) && n <= bytes.len(), "音频不完整");
+        sections.push(&bytes[..n]);
+        bytes = &bytes[n..];
+    }
+    Ok(sections)
+}
 fn ms(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
@@ -75,7 +90,7 @@ impl Engine {
             active: std::sync::atomic::AtomicUsize::new(0),
             feed,
             busy: Mutex::new(()),
-            dispatched: AtomicU64::new(0),
+            agent: Default::default(),
             pending: Pending::default(),
             epoch: AtomicU64::new(0),
         }))
@@ -83,7 +98,9 @@ impl Engine {
     pub fn stop(&self) -> u64 {
         self.pending.cancel();
         self.feed.sleep();
-        self.epoch.fetch_add(1, Ordering::SeqCst) + 1
+        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.agent.interrupt(epoch);
+        epoch
     }
     fn check(&self, epoch: u64) -> Result<()> {
         ensure!(
@@ -123,201 +140,185 @@ impl Engine {
         confirmation: Option<oneshot::Receiver<()>>,
     ) -> Result<Value> {
         let start = Instant::now();
-        let epoch = self.epoch.load(Ordering::SeqCst);
-        if audio.is_none() && self.profiles[0].parse(&query).ok() == Some(Action::Stop) {
-            return Ok(json!({"stopped":true,"epoch":self.stop()}));
-        }
+        let observed = self.epoch.load(Ordering::SeqCst);
         let speech = audio.is_some();
-        let initial = self.selected();
-        let parse = |q: &str| {
-            crate::router::plan(&self.profiles, q, initial)
-                .with_context(|| format!("未识别为可执行指令：{q}"))
-        };
-        let text_plan = if speech { None } else { Some(parse(&query)?) };
-        let inspect_phone = text_plan.as_ref().is_none_or(|p| p[0].phone.is_some());
-        let skip_tree = text_plan
-            .as_ref()
-            .is_some_and(|p| matches!(p[0].phone, Some((_, Action::Open))));
-        let interpret = async {
-            let (q, action) = if let Some(wav) = audio {
-                let q = self.phone.transcribe(wav).await?;
-                let plan = parse(&q)?;
-                ensure!(
-                    !plan.iter().any(|x| x
-                        .mac
-                        .as_deref()
-                        .is_some_and(|cmd| cmd.starts_with("draft "))),
-                    "新建本地文件请用文字输入"
-                );
-                (q, plan)
-            } else {
-                (query, text_plan.context("没有指令")?)
-            };
-            Ok::<_, anyhow::Error>((q, action, ms(start)))
-        };
-        let speculative = confirmation.is_some();
-        let seen = self.dispatched.load(Ordering::SeqCst);
-        let inspect = async {
-            ensure!(inspect_phone, "no phone requested");
-            // A cancelled hypothesis may still be unwinding. Defer the first
-            // read until confirmation, never queue or retry a write.
-            let gate = match self.busy.try_lock() {
-                Ok(g) => g,
-                Err(_) if speculative => return Ok(None),
-                Err(_) => anyhow::bail!("上一条还在执行，没有排队"),
-            };
-            let lock = self.phone.lock()?;
-            self.feed.wake();
-            self.phone.unlocked().await?;
-            let before = if skip_tree {
-                Ok(Value::Null)
-            } else {
-                self.phone.tree().await
-            };
-            Ok::<_, anyhow::Error>(Some((gate, lock, before, ms(start))))
-        };
-        let work = async {
-            tokio::pin!(interpret, inspect);
-            tokio::select! {
-                info=&mut inspect=>(interpret.await,info),
-                intent=&mut interpret=>{
-                    let needs_phone=intent.as_ref().is_ok_and(|(_,stages,_)| matches!(stages[0].phone,Some((_,ref op)) if *op!=Action::Stop));
-                    let guard=if needs_phone{inspect.await}else{Err(anyhow::anyhow!("no phone requested"))};
-                    (intent,guard)
+        // Only local recognition and read-only context can run while speech
+        // is provisional. No speculative transcript goes to the provider.
+        let listen = async {
+            let q = match audio {
+                Some(wav) => {
+                    let mut transcript = String::new();
+                    for chunk in wav_sections(&wav)? {
+                        let part = self.phone.transcribe(chunk.to_vec()).await?;
+                        ensure!(!part.is_empty(), "没听清整句，未提交");
+                        transcript.push_str(&part);
+                    }
+                    transcript
                 }
-            }
+                None => query,
+            };
+            ensure!(!q.trim().is_empty(), "没有听清");
+            Ok::<_, anyhow::Error>((q, ms(start)))
         };
-        tokio::pin!(work);
-        let (intent, guard) = if let Some(rx) = confirmation {
-            let allow = async {
-                tokio::time::timeout(Duration::from_secs(1), rx)
+        let accept = async {
+            if let Some(rx) = confirmation {
+                tokio::time::timeout(Duration::from_secs(2), rx)
                     .await
-                    .context("语音确认已超时")?
-                    .context("已丢弃未说完的指令")
-            };
-            tokio::pin!(allow);
-            tokio::select! {
-                ready=&mut work=>{allow.await?;ready},
-                release=&mut allow=>{release?;work.await}
+                    .context("语音确认超时")?
+                    .context("已撤回半句")?;
             }
-        } else {
-            work.await
+            Ok::<_, anyhow::Error>(())
         };
-        let (q, action, asr_ms) = intent?;
-        if matches!(action[0].phone, Some((_, Action::Stop))) {
-            self.stop();
-            return Ok(json!({"stopped":true}));
+        let (transcript, accepted, state) = tokio::join!(listen, accept, self.agent_context());
+        accepted?;
+        let (q, asr) = transcript?;
+        let state = state?;
+        let epoch = self
+            .epoch
+            .compare_exchange(observed, observed + 1, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| anyhow::anyhow!("已有更新的指令"))?
+            + 1;
+        self.agent.interrupt(epoch);
+        let ready = ms(start);
+        let mut reply = self.agent.turn(self, epoch, &q, state).await?;
+        reply["ready_ms"] = json!(ready);
+        reply["command"] = json!(q);
+        reply["epoch"] = json!(epoch);
+        reply["profile"] = json!(self.selected());
+        reply["speech"] = json!(speech);
+        reply["asr_ms"] = json!(if speech { asr } else { 0 });
+        reply["total_ms"] = json!(ms(start));
+        if reply["verified"] == true {
+            reply["verified_ms"] = json!(ms(start));
         }
-        let mut reports: Vec<Value> = Vec::new();
-        let mut guard = if action[0].phone.is_some() {
-            guard?
-        } else {
-            None
-        };
-        let mut first_stage = true;
-        let mut opened = false;
-        for stage in action {
-            ensure!(self.epoch.load(Ordering::SeqCst) == epoch, "已取消");
-            let first = guard.take();
-            let mobile = async {
-                let Some((index, op)) = stage.phone else {
-                    return Ok::<_, anyhow::Error>(None);
-                };
-                let profile = &self.profiles[index];
-                self.check(epoch)?;
-                let (_gate, _lock, before, read_ms) = if let Some(previous) = first {
-                    previous
-                } else {
-                    let gate = self.busy.try_lock().context("手机正在操作")?;
-                    ensure!(
-                        !first_stage || seen == self.dispatched.load(Ordering::SeqCst),
-                        "上一条指令已更改页面，请重新确认"
-                    );
-                    let lock = self.phone.lock()?;
-                    self.feed.wake();
-                    self.phone.unlocked().await?;
-                    let mut snapshot = if op == Action::Open {
-                        Ok(Value::Null)
-                    } else {
-                        self.phone.tree().await
-                    };
-                    if opened {
-                        let deadline = Instant::now() + Duration::from_secs(2);
-                        while snapshot.as_ref().is_err() && Instant::now() < deadline {
-                            self.check(epoch)?;
-                            tokio::time::sleep(Duration::from_millis(55)).await;
-                            snapshot = self.phone.tree().await;
-                        }
-                    }
-                    (gate, lock, snapshot, ms(start))
-                };
-                self.dispatched.fetch_add(1, Ordering::SeqCst);
-                let mut r = self
-                    .navigate(profile, op, before, read_ms, epoch, start)
-                    .await?;
-                r["device"] = json!("iPhone");
-                if !profile.tabs.is_empty() && r.get("ambient").is_none() {
-                    self.active.store(index, Ordering::SeqCst);
-                }
-                Ok(Some(r))
-            };
-            let computer = async {
-                let Some(cmd) = stage.mac else {
-                    return Ok::<_, anyhow::Error>(None);
-                };
-                ensure!(self.epoch.load(Ordering::SeqCst) == epoch, "已取消");
-                let mut r = self.desktop.run(&cmd).await?;
-                r["device"] = json!("Mac");
-                r["verified_ms"] = json!(ms(start));
-                Ok(Some(r))
-            };
-            let (phone, mac) = tokio::join!(mobile, computer);
-            first_stage = false;
-            let mut errors = vec![];
-            for (device, outcome) in [("Mac", mac), ("iPhone", phone)] {
-                match outcome {
-                    Ok(Some(r)) => {
-                        if device == "iPhone" {
-                            opened = r.get("opened").is_some()
-                        }
-                        reports.push(r)
-                    }
-                    Ok(None) => {}
-                    Err(e) => errors.push(format!("{device} · {e}")),
-                }
-            }
-            if !errors.is_empty() {
-                let done = reports
-                    .iter()
-                    .filter_map(|r| r["target"].as_str().or(r["opened"].as_str()))
-                    .collect::<Vec<_>>()
-                    .join("、");
-                if !done.is_empty() {
-                    errors.push(format!("已完成 {done}"))
-                }
-                anyhow::bail!("{}", errors.join(" / "))
-            }
-            if epoch != self.epoch.load(Ordering::SeqCst) {
-                return Ok(json!({"stopped":true,"completed":reports}));
-            }
-        }
-        let mut last = reports.last().context("empty command")?.clone();
-        last["profile"] = json!(self.selected());
-        last["command"] = json!(q);
-        last["asr_ms"] = json!(asr_ms);
-        last["speech"] = json!(speech);
-        last["total_ms"] = json!(ms(start));
-        last["verified_ms"] = json!(
-            reports
-                .iter()
-                .filter_map(|r| r["verified_ms"].as_u64())
-                .max()
-        );
-        if reports.len() > 1 {
-            last["steps"] = json!(reports);
-        }
-        Ok(last)
+        Ok(reply)
     }
+
+    pub(crate) async fn mobile(&self, epoch: u64, call: &Value) -> Result<Value> {
+        let _gate = self.busy.lock().await;
+        self.check(epoch)?;
+        let _lock = self.phone.lock()?;
+        self.phone.unlocked().await?;
+        let start = Instant::now();
+        let op = call["op"].as_str().context("缺少手机操作")?;
+        let arg = call["arg"].as_str().unwrap_or_default();
+        let key = |s: &str| s.to_lowercase().replace(' ', "");
+        let lookup = |name: &str| -> Result<usize> {
+            let mut apps = self.profiles.iter().enumerate().filter(|(_, p)| {
+                p.bundle.eq_ignore_ascii_case(name) || p.names.iter().any(|n| key(n) == key(name))
+            });
+            let (i, _) = apps
+                .next()
+                .context("没有找到这个已安装的应用，可用 apps 查看名称")?;
+            ensure!(apps.next().is_none(), "应用名称重复");
+            Ok(i)
+        };
+        if op == "apps" {
+            let names = self
+                .profiles
+                .iter()
+                .map(|p| &p.names[0])
+                .collect::<Vec<_>>();
+            return Ok(json!({"target":"iPhone 应用","apps":names,"verified":true}));
+        }
+        self.feed.wake();
+        let mut index = self.selected();
+        let action = match op {
+            "show" | "current" => Action::Current,
+            "home" => Action::Home,
+            "open" => {
+                index = lookup(arg)?;
+                Action::Open
+            }
+            "tabs" => Action::Options,
+            "tab" => {
+                if let Some(app) = call["app"].as_str().filter(|s| !s.is_empty()) {
+                    index = lookup(app)?;
+                    if let Some(tab) = self.profiles[index]
+                        .tabs
+                        .iter()
+                        .position(|names| names.iter().any(|n| key(n) == key(arg)))
+                    {
+                        Action::Tab(tab)
+                    } else {
+                        ensure!(
+                            self.phone.foreground().await? == self.profiles[index].bundle,
+                            "先打开目标应用，再读底栏"
+                        );
+                        Action::VisibleTab(key(arg))
+                    }
+                } else {
+                    Action::VisibleTab(key(arg))
+                }
+            }
+            "next" => Action::Next,
+            "previous" => Action::Previous,
+            "down" => Action::Scroll(true),
+            "up" => Action::Scroll(false),
+            "read" | "tap" | "type" => {
+                let raw = self.phone.tree().await?;
+                let (id, name) = crate::context::root(&raw)?;
+                if op == "read" {
+                    let labels = crate::context::elements(&raw)?;
+                    return Ok(
+                        json!({"target":name,"bundle":id,"elements":labels,"verified":true}),
+                    );
+                }
+                ensure!(!arg.trim().is_empty(), "缺少文字");
+                ensure!(
+                    call["app"].as_str().is_some_and(|a| a == id
+                        || a == name
+                        || lookup(a).is_ok_and(|i| self.profiles[i].bundle == id)),
+                    "请先读取前台应用，用 app 指定当前 bundle"
+                );
+                let target = if op == "tap" {
+                    Some(crate::context::point(&raw, arg)?)
+                } else {
+                    crate::context::editable(&raw)?;
+                    None
+                };
+                ensure!(self.phone.foreground().await? == id, "应用已切换，未操作");
+                self.check(epoch)?;
+                if let Some((x, y)) = target {
+                    self.phone.tap(x, y).await?
+                } else {
+                    self.phone.type_text(arg).await?
+                }
+                let after = self
+                    .phone
+                    .tree()
+                    .await
+                    .context("已发送，需重新观察，不要再次执行")?;
+                let (_, now) = crate::context::root(&after)?;
+                let changed = if op == "type" {
+                    crate::context::contains_input(&after, arg)
+                } else {
+                    raw != after
+                };
+                return Ok(
+                    json!({"target":now,"sent":true,"verified":changed,"check":"已下发，请检查页面实际结果，不要重复操作"}),
+                );
+            }
+            _ => anyhow::bail!("未知手机工具"),
+        };
+        let before = if action == Action::Open {
+            Ok(Value::Null)
+        } else {
+            self.phone.tree().await
+        };
+        let profile = &self.profiles[index];
+        let mut r = self
+            .navigate(profile, action, before, ms(start), epoch, start)
+            .await?;
+        if !profile.tabs.is_empty() && r.get("ambient").is_none() {
+            self.active.store(index, Ordering::SeqCst);
+        }
+        if op == "show" {
+            r["mirror"] = json!(true);
+        }
+        Ok(r)
+    }
+
     async fn navigate(
         &self,
         profile: &Profile,
@@ -585,6 +586,17 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_speech_sections_never_dispatch_a_prefix() {
+        let mut block = [0; 44];
+        block[..4].copy_from_slice(b"RIFF");
+        block[4] = 36;
+        block[8..12].copy_from_slice(b"WAVE");
+        let mut pair = block.repeat(2);
+        assert_eq!(wav_sections(&pair).unwrap().len(), 2);
+        pair.pop();
+        assert!(wav_sections(&pair).is_err());
+    }
     #[tokio::test]
     async fn only_matching_confirmation_can_release_a_turn() {
         let p = Pending::default();

@@ -28,3 +28,5 @@ ol{list-style:none;padding:0;margin:8px 0 20px}li{border-bottom:1px solid var(--
 
 #desktop{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
 #desktop button {font-size:12px;padding:6px 10px}
+
+#status{overflow-wrap:anywhere;line-height:1.5}li span{white-space:normal;max-width:55%;text-align:right}

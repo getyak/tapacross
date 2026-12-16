@@ -33,3 +33,14 @@ frames(20, 700)
 frames(10, 50)
 precondition(commits == 2 && prepared.isEmpty)
 print("Speech gate OK • spike ignored, two pauses revoked, two utterances committed")
+
+var sections = 0
+speech.onSection = { wav in
+  precondition(wav.count <= 512000)
+  sections += 1
+}
+frames(1060, 700)
+precondition(sections >= 2 && commits == 2 && prepared.isEmpty)
+frames(16, 60)
+precondition(commits == 3 && prepared.isEmpty)
+print("Continuous speech OK • 33 seconds produced one commit")

@@ -1,4 +1,6 @@
-# 搭手 · Sidehand
+# 搭手 · Sidehand 0.2 / 0.3
+
+[当前版本使用说明](live.md)
 
 [0.3 版的语音、镜像与实测记录](voice-context.md)
 

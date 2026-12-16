@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const send = (path,body,type='application/json') => fetch('/api/'+path,{
   method:'POST',headers:{'X-VeloTap':'local','Content-Type':type},body,cache:'no-store'
 });
-let preview=false, url='',busy=false, epoch=0, mic=null;
+let preview=false, url='', epoch=0, mic=null, lastMirror=-1;
 const status = str => {$('status').textContent=str};
 function entry(text,detail){
   const li=document.createElement('li'), note=document.createElement('span');
@@ -43,33 +43,46 @@ $('preview').onclick=()=>{
   preview=true;$('preview').textContent='隐藏手机画面';poll();
 };
 async function act(text,wav,lastVoice,prepared){
-  if(!wav && /^(停止|停|取消|stop)$/i.test(text.trim())){stop();return}
-  if(busy&&!wav)return;
-  const stamp=epoch;
-  busy=true;
+  const stamp=++epoch;
+  let pending=true;
+  function mirror(state){
+    if(typeof state.mirror!=='boolean'||lastMirror===state.epoch)return;
+    lastMirror=state.epoch;
+    if(state.mirror!==preview)$('preview').click();
+  }
+  async function progress(){
+    if(!pending||stamp!==epoch)return;
+    try{
+      const state=await (await send('status')).json();
+      if(pending&&stamp===epoch&&['thinking','acting','observed'].includes(state.phase)){
+        status(state.message);mirror(state)
+      }
+    }catch{}
+    if(pending&&stamp===epoch)setTimeout(progress,150)
+  }
+  setTimeout(progress,150);
   status(wav?'正在识别语音':'正在执行');
   $('asr').textContent=$('sent').textContent=$('end').textContent='—';
   try{
     const res=prepared?await prepared.response:await (wav?send('voice',wav,'audio/wav'):send('text',JSON.stringify({text})));
     if(!res)throw Error('请求未确认');
     const item=await res.json();
-    if(epoch!==stamp)return;
+    if(epoch!==stamp||item.superseded)return;
     if(!res.ok)throw Error(item.error||'未确认');
     if(item.stopped){stop(false);return}
     $('asr').textContent=item.speech?item.asr_ms:'—';
-    $('sent').textContent=item.sent_ms??'—';$('end').textContent=item.verified_ms;
+    $('sent').textContent=item.events?.[0]?.first_ms??'—';$('end').textContent=item.total_ms;mirror(item);
     const dest=item.target||item.opened;if(lastVoice==null)$('heard').textContent='';
     if(item.profile!==active)render(item.profile);
     if(lastVoice!=null){
       const elapsed=Math.round(performance.now()-lastVoice);
       $('heard').textContent='尾音至回执约 '+elapsed+' ms';
     }
-    const both=item.steps?.map(r=>r.device+" "+(r.target||r.opened)).join(" · ");
-    status(both|| (item.noop?'已在此页 · ':'已确认 · ')+dest);
-    entry(item.command,item.steps?item.steps.length+' 步已确认':item.visible_ms!=null?'高亮 '+item.visible_ms+' ms':'已核实 '+dest);
+    status(item.answer||dest);
+    entry(item.command,item.events?.map(r=>r.tool+' · '+r.op).join(' / ')||'对话');
   }catch(err){
     if(stamp===epoch){status('未完成');entry(err.message,'请核对结果')}
-  }finally{if(epoch===stamp)busy=false}
+  }finally{pending=false}
 }
 $('form').onsubmit=ev=>{ev.preventDefault();const t=$('query').value.trim();if(t){act(t);$('query').value=''}};
 let profiles=[],active=-1;
@@ -112,10 +125,10 @@ function off(){
     mic.ctx.close();mic=null;
   }
   $('mic').classList.remove('on');$('mic').textContent='●　开启语音';
-  $('voice').textContent='仅在本机识别';$('level').style.setProperty('--l','0%');
+  $('voice').textContent='语音本地转写 · ChatGPT 理解';$('level').style.setProperty('--l','0%');
 }
 function stop(notify=true){
-  epoch++;busy=false;off();hide();
+  epoch++;off();hide();
   if(notify)send('stop').then(r=>{if(!r.ok)status('未能确认停止')}).catch(()=>status('未能确认停止'));
   status('已停止 · 请核对在途点击');
 }
@@ -136,7 +149,7 @@ $('mic').onclick=async()=>{
     if(!mic || ctx!==mic.ctx)return;
     const node=new AudioWorkletNode(ctx,'listen');
     ctx.createMediaStreamSource(stream).connect(node).connect(ctx.destination);
-    let tail=[],blocks=[],quiet=0,lastVoice,prepared,noise=.002,onset=0,voiced=0;
+    let tail=[],blocks=[],sections=[],quiet=0,lastVoice,prepared,noise=.002,onset=0,voiced=0;
     node.port.onmessage=({data})=>{
       if(!mic || mic.ctx!==ctx)return;
       const loud=Math.sqrt(data.reduce((sum,x)=>sum+x*x,0)/data.length);
@@ -156,16 +169,19 @@ $('mic').onclick=async()=>{
         }
       }
       const hold=blocks.length-quiet>=48?16:10;
-      if(quiet===hold-6 && voiced>=4 && blocks.length<494 && !busy){
-        const id=crypto.randomUUID();
-        prepared={id,response:send('prepare/'+id,pcm(blocks,ctx.sampleRate),'audio/wav').catch(()=>null)};
+      if(blocks.length>=465&&!quiet){
+        sections.push(pcm(blocks.splice(0,420),ctx.sampleRate));
       }
-      if(quiet>=hold || blocks.length>=499){
-        if(voiced>=4 && blocks.length<499){
+      if(quiet===hold-6 && voiced>=4){
+        const id=crypto.randomUUID();
+        prepared={id,response:send('prepare/'+id,new Blob([...sections,pcm(blocks,ctx.sampleRate)]),'audio/wav').catch(()=>null)};
+      }
+      if(quiet>=hold){
+        if(voiced>=4){
           if(prepared)send('end/'+prepared.id,'confirm','text/plain').catch(()=>{});
           act('',prepared?true:pcm(blocks,ctx.sampleRate),lastVoice,prepared);
         }
-        else if(blocks.length>=499)status('请用一句短指令');
+        sections=[];
         prepared=null;blocks=[];$('voice').textContent='等待语音';
       }
     };

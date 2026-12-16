@@ -8,16 +8,16 @@
 <button id="preview">显示手机画面</button>
 </section>
 <section class="work">
-<small>01　/　Mac 和 iPhone</small>
+<small>01　/　Mac · iPhone · Browser</small>
 <div class="row title"><h1 id="app">iPhone</h1><div id="switcher"></div></div>
-<p id="intro">说「电脑打开计算器，同时手机打开秒表」，也可以用「再」分步执行。</p>
+<p id="intro">试试「去我的手机看一下」，然后接着问「底部有哪些选项？」</p>
 <div id="actions"></div><div id="desktop"><button>电脑打开计算器</button><button>电脑打开访达</button><button>电脑当前应用</button></div>
-<form id="form"><input id="query" type="text" maxlength="100" autocomplete="off" placeholder="输入指令，例如「打开秒表」" aria-label="指令"><button type="submit">执行 ↵</button></form>
-<div class="sound"><button id="mic">●　开启语音</button><span id="level"></span><em id="voice">仅在本机识别</em></div>
+<form id="form"><input id="query" type="text" autocomplete="off" placeholder="输入指令，例如「打开秒表」" aria-label="指令"><button type="submit">执行 ↵</button></form>
+<div class="sound"><button id="mic">●　开启语音</button><span id="level"></span><em id="voice">语音本地转写 · ChatGPT 理解</em></div>
 <div class="row"><small>02　/　执行回执</small><span id="status" role="status">等待指令</span></div>
-<div id="heard"></div><div class="metrics"><div>语音识别<strong id="asr">—</strong></div><div>发出动作<strong id="sent">—</strong></div><div>确认选中<strong id="end">—</strong></div></div>
+<div id="heard"></div><div class="metrics"><div>语音识别<strong id="asr">—</strong></div><div>首个工具<strong id="sent">—</strong></div><div>完整回复<strong id="end">—</strong></div></div>
 <ol id="log" aria-live="polite"></ol>
-<footer>单位 ms · 三项计时从收到指令或完整音频起算。尾音按语音活动估算。<br>停止会撤销尚未发出的动作，已发出的点击无法撤回。</footer>
+<footer>单位 ms · 首个工具从提交模型起算，完整回复包含转写和工具执行。<br>指令和工具结果会传给 ChatGPT。已发出的操作可能完成。</footer>
 </section>
 </main><script src="/app.js"></script>
 </body></html>

@@ -133,9 +133,92 @@ enum Desktop {
     }
     return matches.count == 1 ? matches.first : nil
   }
+  // Retain labels and roles only within one operation. Requery before acting;
+  // commands cannot retain stale references across app or window changes.
+  private static func ui(_ args: [String: String]) -> [String: Any] {
+    let ws = NSWorkspace.shared
+    guard let app = ws.frontmostApplication, let bundle = app.bundleIdentifier, let op = args["op"]
+    else { return ["error": "未找到前台应用"] }
+    guard AXIsProcessTrusted() else { return ["error": "请在辅助功能里允许搭手"] }
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(root, 0.18)
+    let current = { ws.frontmostApplication?.processIdentifier == app.processIdentifier }
+    if op != "read" && args["app"] != bundle { return ["error": "窗口已变化，请重新读取前台 bundle"] }
+    guard focus(app) != "AXSecureTextField" else { return ["error": "安全输入框，请手动操作"] }
+    if op == "type" {
+      guard let text = args["arg"], !text.isEmpty,
+        let raw = attribute(root, kAXFocusedUIElementAttribute),
+        CFGetTypeID(raw) == AXUIElementGetTypeID()
+      else { return ["error": "需要输入焦点"] }
+      let field = raw as! AXUIElement
+      guard let role = attribute(field, kAXRoleAttribute) as? String,
+        ["AXTextField", "AXTextArea", "AXComboBox"].contains(role),
+        attribute(field, kAXSubroleAttribute) as? String != "AXSecureTextField", current()
+      else { return ["error": "请聚焦普通文本输入框"] }
+      let result = AXUIElementSetAttributeValue(
+        field, kAXSelectedTextAttribute as CFString, text as CFString)
+      guard result == .success else { return ["error": "此控件不支持插入文字"] }
+      return ["target": "已向焦点插入文字", "verified": true, "bundle": bundle]
+    }
+    guard let raw = attribute(root, kAXFocusedWindowAttribute),
+      CFGetTypeID(raw) == AXUIElementGetTypeID()
+    else { return ["error": "当前窗口不可读取"] }
+    let window = raw as! AXUIElement
+    var controls = [[String]]()
+    var matches = [AXUIElement]()
+    var todo = [window]
+    var visited = Set<AXUIElement>()
+    while let el = todo.popLast() {
+      guard visited.insert(el).inserted else { continue }
+      let role = attribute(el, kAXRoleAttribute) as? String ?? ""
+      if role == "AXTextField"
+        && attribute(el, kAXSubroleAttribute) as? String == "AXSecureTextField"
+      {
+        continue
+      }
+      if let children = attribute(el, kAXChildrenAttribute) as? [AXUIElement] {
+        todo.append(contentsOf: children.reversed())
+      }
+      if role == "AXGroup" || role == "AXWindow" { continue }
+      let label =
+        (attribute(el, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ?? (attribute(el, kAXDescriptionAttribute) as? String ?? "")
+      if label.isEmpty { continue }
+      controls.append([role, label])
+      if let arg = args["arg"], label.caseInsensitiveCompare(arg) == .orderedSame,
+        attribute(el, kAXEnabledAttribute) as? Bool != false
+      {
+        var actions: CFArray?
+        if AXUIElementCopyActionNames(el, &actions) == .success,
+          (actions as? [String])?.contains(kAXPressAction) == true
+        {
+          matches.append(el)
+        }
+      }
+    }
+    guard current() else { return ["error": "前台已改变"] }
+    if op == "read" {
+      return [
+        "target": app.localizedName ?? bundle, "bundle": bundle, "controls": controls,
+        "verified": true,
+      ]
+    }
+    guard op == "click", matches.count == 1 else { return ["error": "未找到唯一可按下的控件"] }
+    guard let now = attribute(root, kAXFocusedWindowAttribute), CFEqual(now, window) else {
+      return ["error": "前台窗口已变更"]
+    }
+    let ok = AXUIElementPerformAction(matches[0], kAXPressAction as CFString)
+    guard ok == .success else { return ["error": "执行状态未知，请检查后再操作"] }
+    return ["verified": true, "target": "已按下 " + (args["arg"] ?? ""), "bundle": bundle]
+  }
   private static func run(_ cmd: String) -> [String: Any] {
     let ws = NSWorkspace.shared
     let failure = ["error": "Mac 未能核实操作，请检查前台窗口"]
+    if cmd.hasPrefix("ax "),
+      let args = try? JSONDecoder().decode([String: String].self, from: Data(cmd.dropFirst(3).utf8))
+    {
+      return ui(args)
+    }
     if cmd.hasPrefix("draft ") {
       guard let text = try? JSONDecoder().decode(String.self, from: Data(cmd.dropFirst(6).utf8)),
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
