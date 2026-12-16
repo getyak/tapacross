@@ -94,6 +94,8 @@ async fn frame(State(e): App, headers: axum::http::HeaderMap) -> Response {
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
+    let router = e.live.clone();
+    tokio::spawn(async move { router.warm().await });
     let warm = e.clone();
     tokio::spawn(async move {
         if warm.agent.warm().await.is_err() {
@@ -115,7 +117,7 @@ pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
      }))
      .route("/api/frame",post(frame))
      .route("/api/status",post(|State(e):App|async move{Json(e.agent.status())}))
-     .route("/api/reset",post(|State(e):App|async move{e.workspace.cancel();e.stop();e.agent.reset().await;e.subtitles.lock().await.take();Json(json!({"reset":true}))}))
+     .route("/api/reset",post(|State(e):App|async move{e.workspace.cancel();e.stop();e.agent.reset().await;e.last_local.lock().await.take();e.subtitles.lock().await.take();Json(json!({"reset":true}))}))
      .route("/api/desktop",post(|State(e):App|async move{output(e.desktop.run("front").await)}))
      .route("/api/context",post(|State(e):App|async move{output(e.environment().await)}))
      .route("/api/warm",post(|State(e):App|async move{

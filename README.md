@@ -1,12 +1,12 @@
 # TapAcross
 
-A Rust runtime for voice-driven automation on macOS and a USB-connected iPhone. A Swift client captures audio, a local speech server transcribes it, and a persistent Codex app-server session selects tools.
+A Rust runtime for voice-driven automation on macOS and a USB-connected iPhone. A Swift client captures audio, a local speech server transcribes it, and a persistent Codex app-server session selects tools. An optional local model handles short iPhone requests.
 
 [Build](#build) | [Architecture](#architecture) | [Tool interfaces](#tool-interfaces) | [Latency](#latency) | [Roadmap](#roadmap) | [Tests](#tests)
 
 ## Build
 
-Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.6.1 was tested with Codex CLI 0.163.0.
+Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.7.0 was tested with Codex CLI 0.163.0.
 
 ```sh
 git clone https://github.com/getyak/tapacross.git
@@ -18,6 +18,8 @@ cargo build --release --locked
 ./scripts/native.sh
 open target/release/Sidehand.app
 ```
+
+To enable the local router, install `llama.cpp` with Homebrew and run [`./scripts/install-live.sh`](scripts/install-live.sh) before launching the app. The script verifies the pinned [Qwen3 0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF) weights (639 MB). The app owns a private Unix socket and the inference process. Launch with `SIDEHAND_LIVE=0` to bypass it. Missing dependencies leave the standard agent available.
 
 The Cargo package is still named `velotap`. The macOS bundle retains the name `Sidehand.app` and its existing settings paths. Grant Accessibility to the copy you run. Rebuilding with an ad hoc signature may require renewing that grant. Microphone access is only required for voice input.
 
@@ -37,6 +39,7 @@ Swift / AppKit or web client
        v
 Rust / Axum + Tokio
        |-- PCM WAV ---------> SenseVoice on 127.0.0.1:18281
+       |-- Unix socket -----> llama.cpp (optional local tool selection)
        |-- JSON-RPC stdio --> Codex app-server <--> ChatGPT
        |-- native worker ---> macOS Accessibility / Vision
        |-- Node.js worker --> Playwright / Chrome
@@ -51,14 +54,21 @@ Rust / Axum + Tokio
 
 ### Turn lifecycle
 
-1. **Prepare.** The [native audio gate](native/Audio.swift) processes 32 ms frames. After a pause, it starts transcription six frames (192 ms) before the endpoint. The [engine](src/engine.rs) runs recognition, endpoint confirmation, and foreground app discovery concurrently.
+1. **Prepare.** The [native audio gate](native/Audio.swift) processes 32 ms frames. Voice onset renews the local USB frame lease. Three quiet frames (96 ms) start speculative ASR. The original endpoint remains at 320 or 512 ms of silence. The [engine](src/engine.rs) runs recognition, endpoint confirmation, and foreground app discovery concurrently.
 2. **Commit.** Resumed speech cancels the provisional request. Only a confirmation with the matching request ID releases the transcript. Long utterances span several recognition windows and produce one model request. The default [SenseVoice configuration](scripts/sensevoice.py) expects 16 kHz mono PCM16 and recognizes Mandarin.
-3. **Dispatch.** The [agent loop](src/agent.rs) sends the transcript, foreground context, and possible installed app names to an ephemeral model thread. It caches completed tool results by call ID within the turn. Repeating the same call ID returns the cached result. A fresh ID can still repeat an action.
-4. **Interrupt.** Stop or a newer committed turn advances the controller epoch. The previous turn loses permission to publish progress or dispatch further steps. An action already sent to the OS can still complete.
+3. **Select.** The [local router](src/live.rs) can overlap two single-token predictions with the silence window. One selects a tool, the other checks its scope with a different prompt. Both share a model and use separate prefix caches. App mentions bind to an unambiguous entry in the device catalog. Examples in the prompts guide inference. No transcript triggers a tool by string comparison. The local subset covers launch, home, current app and mirror visibility. Scores are heuristics. Correlated errors remain possible.
+4. **Dispatch.** Confirmed local actions use the same device checks as other phone tools. The next general turn gets the last local request and result. On disagreement, timeout or unsupported intent, the [agent loop](src/agent.rs) sends the transcript, foreground context, and possible installed app names to an ephemeral model thread. It caches completed tool results by call ID within the turn. Repeating the same call ID returns the cached result. A fresh ID can still repeat an action.
+5. **Interrupt.** Stop or a newer committed turn advances the controller epoch. The previous turn loses permission to publish progress or dispatch further steps. An action already sent to the OS can still complete.
+
+### Execution strategy
+
+[Skydive](https://openai.com/index/meet-skydive/) overlaps audio, video and actions in the model. Its published visual reaction test measures seeing a change and clicking. [Freefall](https://github.com/walidboulanouar/freefall/blob/307266048d244255a2cdff363296aaa06a07025c/src/freefall/live/agent.py#L271-L398) runs audio, frame and event loops concurrently, sends changed regions when supported and tracks asynchronous tools by call ID. Its [step 9 fixture](https://github.com/walidboulanouar/freefall/blob/307266048d244255a2cdff363296aaa06a07025c/benchmarks/speed-step9-after.json) uses a simulated planner.
+
+TapAcross keeps audio and frame processing on the Mac. It uses the endpoint window to prepare a candidate, then dispatches after confirmation. For a warm launch, time to acknowledgment is approximately the larger of the silence window and the preparation path, plus device checks and activation. The preparation path includes 96 ms of silence, ASR and batched tool selection. Exclusive foreground confirmation can outlast both. A delayed foreground gets a slower read-only reconciliation pass, including when the activation response was lost. A subsequent tap still requires its own checks.
 
 ### Application resolution
 
-On launch the controller opens the Codex thread without submitting a synthetic prompt. The first generation belongs to the user. For `iphone.open`, send `{"op":"open","app":"Clock"}`. The legacy `arg` field still works. The [resolver](src/apps.rs) uses verified device entries and built-in profiles, reloads changed cache and alias files, and rejects conflicting targets. `iphone.apps` returns parallel `apps` and `bundle_ids` arrays. A successful launch includes the observed bundle ID. Speech similarity only supplies hints to the model.
+On launch the controller opens the Codex thread without submitting a synthetic prompt. The first generation belongs to the user. For `iphone.open`, send `{"op":"open","app":"Clock"}`. The legacy `arg` field still works. The [resolver](src/apps.rs) uses verified device entries and built-in profiles, reloads changed cache and alias files, and rejects conflicting targets. `iphone.apps` returns parallel `apps` and `bundle_ids` arrays. A successful launch includes the observed bundle ID. Acknowledgment, first observation in the active app list and exclusive foreground verification are distinct milestones. A transition with two active bundles cannot release a dependent tap. Speech similarity only supplies hints to the model.
 
 ### Device I/O
 
@@ -88,7 +98,7 @@ The [frame reader](src/frames.rs) keeps only the newest JPEG in a Tokio watch ch
 
 [Workspace](src/workspace.rs) holds a process-local event queue. The [native client](native/Desk.swift) long-polls with the last sequence it consumed. A queued receipt does not confirm presentation or a write. Only one native client should acknowledge the queue. A web-only controller cannot render native events. The task list coalesces pending snapshots. A generation check discards late completions after cancellation. Amend and resume start a new worker with the original goal, amendments and last result. Tasks and unaccepted pages are session-local.
 
-Routine phone reads leave the mirror closed. Explicit previews request frames. The reader opens without activating the Mac app and queues results during editing. Pinning holds the current page. Use the viewfinder button to read accessible phone text directly, with local OCR as a fallback. Summary requests send that page to the configured model. An [anchored annotation](native/Margin.swift) needs a unique visible Accessibility match. Ambiguity falls back to the reader. Scrolls, focus changes or invalid geometry dismiss the margin note.
+Routine phone reads leave the mirror closed. Voice onset and explicit previews request local frames. The reader opens without activating the Mac app and queues results during editing. Pinning holds the current page. Use the viewfinder button to read accessible phone text directly, with local OCR as a fallback. Summary requests send that page to the configured model. An [anchored annotation](native/Margin.swift) needs a unique visible Accessibility match. Ambiguity falls back to the reader. Scrolls, focus changes or invalid geometry dismiss the margin note.
 
 Draw coordinates are flat `[x, y, ...]` pairs on a 0–1000 scale from the top left. Rectangles use opposite corners. Mirror marks are Mac overlays. They do not inject UI into other iOS apps. The [shared canvas](native/Canvas.swift) renders editable ink on both platforms.
 
@@ -134,6 +144,29 @@ Run `python3 scripts/tapacross-mcp.py` from a trusted MCP host with the controll
 
 ## Latency
 
+### Reproduce a launch
+
+Use an unlocked test phone in Clock with a stationary screen. The [driver](scripts/live-bench.py) requires Pillow, FFmpeg and the macOS Tingting voice. It replays PCM through the [Swift gate](tests/VoiceReplay.swift), schedules the resulting HTTP requests at their original offsets and reads the USB preview in memory. Supply a phrase and the expected bundle ID. The driver opens real apps and returns to Clock after each successful trial.
+
+```sh
+python3 scripts/live-bench.py "$PHRASE" "$EXPECTED_BUNDLE" --runs 10
+```
+
+Times start at the end of the last voiced 32 ms frame. `ack` includes the WDA activation response. `seen` is the first active list containing the destination. `changed` is the receipt time of the first USB frame whose center region differs from the pre-command baseline by more than 10 mean absolute grayscale levels. Animation alone can cross this threshold. `verified` requires the target as the only foreground app and receipt of the final reply. The driver independently checks the bundle again. These measurements exclude microphone hardware, speech duration and feed playback readiness.
+
+### Physical iPhone, 0.7.0 build 16
+
+[Raw measurements](benchmarks/iphone-launch-070.json) from one Apple M3 host, the same USB phone and a warm local router. Each destination used one repeated synthetic Mandarin instruction. All ten transitions reached the expected foreground. Nine first-frame changes occurred within one second. These samples measure repeated launches, not intent accuracy on unseen speech.
+
+| Destination | Runs | Median WDA ack | Median changed frame | Slowest changed frame | Median verified reply |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Douyin | 6 | 628 ms | 682 ms | 711 ms | 1,384 ms |
+| Rednote | 4 | 679 ms | 746 ms | 1,195 ms | 1,425 ms |
+
+The slowest trial spent 834 ms in ASR. A separate complete-WAV replay through `/api/voice` bypassed endpoint detection. Douyin returned a verified reply in 982–1,077 ms (median 1,026 ms, four trials). One 0.6.1 run with the same fixture took 13,236 ms including a generated reply. The local path builds the reply from device evidence. A general text request to read the current Clock tabs still took 14,911 ms on the ChatGPT path, including 8,723 ms from agent turn start to the first tool call.
+
+### Earlier measurements
+
 In a 0.6.0 native harness, four requests for the same static companion page took **270, 121, 120 and 118 ms** from the scan action to the notebook model. The first request opened the panel. Later requests recognized unchanged content. These timings exclude screen composition, microphone capture and model inference. A separate warm text turn reached `iphone.read` at 5,813 ms, queued `present.read` at 12,008 ms and finished at 17,447 ms. These are individual measurements on one phone.
 
 One warm-session trace from 0.5.1, using a synthetic Mandarin WAV and a physical iPhone. The request advanced a video feed by one swipe. The trace excludes microphone capture and endpoint detection.
@@ -154,7 +187,7 @@ Proposed work, in implementation order. The checks below define how each change 
 
 | Priority | Implementation | Validation |
 | --- | --- | --- |
-| 1. Trace the full turn | Carry a turn ID and monotonic timestamps from the last voiced frame through model dispatch, WDA acknowledgment, first changed frame, and final reply. | Report cold and warm p50/p95 separately, with sample counts, failed turns, and device details. |
+| 1. Trace the full turn | Extend the replay timeline to live microphone sessions, including capture timestamps and actual window presentation. | Report cold and warm p50/p95 separately, with sample counts, failed turns, and device details. |
 | 2. Reduce time to first action | Replay identical transcripts and tool schemas against available model and service tier combinations. Prewarm workers while the microphone is active. | Compare time to first correct dispatch, wrong-device rate, and tool calls per task against the current configuration. |
 | 3. Verify screen transitions | Bind OCR targets to a frame sequence and foreground bundle. Compare stable UI landmarks before and after a gesture. | Replay stale frames, delayed animations, modal overlays, and duplicate calls. One requested swipe should advance exactly one item. |
 | 4. Recover USB sessions | Detect a replaced WDA session, retire the old frame stream, and reacquire the device lock before accepting new actions. | Disconnect during a write and reconnect without restarting the app. An uncertain write must never replay automatically. |
@@ -171,6 +204,8 @@ target/gatecheck
 swiftc native/Canvas.swift tests/Pages.swift -o target/pagecheck
 target/pagecheck
 ```
+
+Run `python3 tests/late-foreground.py` after a release build to simulate a delayed transition and a lost activation acknowledgment with isolated local stubs. Both cases must issue exactly one activation request. With a running three-slot server, set `SIDEHAND_LIVE_SOCKET` to its socket path and run `cargo test --locked live::tests::real_router -- --ignored` for the model regression suite.
 
 The optional integration tests require the dependencies installed above. The speech fixtures use FFmpeg and the macOS Tingting voice. The Chrome test brings a temporary profile to the foreground and checks that inactive tabs and input values stay out of the page snapshot.
 

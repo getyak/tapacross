@@ -1,0 +1,140 @@
+{
+  "version": "0.7.0",
+  "build": 16,
+  "host": "Apple M3",
+  "speech": "Tingting, 165 wpm, Mandarin, 16 kHz PCM16",
+  "model": "Qwen3-0.6B-Q8_0",
+  "initial_app": "Clock",
+  "units": "ms",
+  "origin": "End of last voiced frame. ASR and router are durations within the timeline.",
+  "douyin": [
+    {
+      "cancelled": 0,
+      "asr": 106,
+      "router": 75,
+      "ready": 516,
+      "ack": 629,
+      "seen": 637,
+      "changed": 681,
+      "verified": 1370
+    },
+    {
+      "cancelled": 0,
+      "asr": 245,
+      "router": 67,
+      "ready": 509,
+      "ack": 618,
+      "seen": 624,
+      "changed": 711,
+      "verified": 1424
+    },
+    {
+      "cancelled": 0,
+      "asr": 138,
+      "router": 56,
+      "ready": 516,
+      "ack": 634,
+      "seen": 642,
+      "changed": 668,
+      "verified": 1390
+    },
+    {
+      "cancelled": 0,
+      "asr": 253,
+      "router": 73,
+      "ready": 515,
+      "ack": 623,
+      "seen": 630,
+      "changed": 659,
+      "verified": 1386
+    },
+    {
+      "cancelled": 0,
+      "asr": 163,
+      "router": 150,
+      "ready": 512,
+      "ack": 635,
+      "seen": 673,
+      "changed": 692,
+      "verified": 1365
+    },
+    {
+      "cancelled": 0,
+      "asr": 181,
+      "router": 65,
+      "ready": 515,
+      "ack": 626,
+      "seen": 634,
+      "changed": 682,
+      "verified": 1382
+    }
+  ],
+  "rednote": [
+    {
+      "cancelled": 0,
+      "asr": 164,
+      "router": 91,
+      "ready": 516,
+      "ack": 637,
+      "seen": 646,
+      "changed": 692,
+      "verified": 1368
+    },
+    {
+      "cancelled": 0,
+      "asr": 198,
+      "router": 50,
+      "ready": 511,
+      "ack": 612,
+      "seen": 619,
+      "changed": 678,
+      "verified": 1361
+    },
+    {
+      "cancelled": 0,
+      "asr": 446,
+      "router": 65,
+      "ready": 608,
+      "ack": 720,
+      "seen": 726,
+      "changed": 799,
+      "verified": 1481
+    },
+    {
+      "cancelled": 0,
+      "asr": 834,
+      "router": 122,
+      "ready": 1057,
+      "ack": 1157,
+      "seen": 1162,
+      "changed": 1195,
+      "verified": 1905
+    }
+  ],
+  "complete_wav_douyin": [
+    {
+      "asr": 93,
+      "router": 62,
+      "ack": 373,
+      "reply": 1022
+    },
+    {
+      "asr": 105,
+      "router": 93,
+      "ack": 313,
+      "reply": 1030
+    },
+    {
+      "asr": 176,
+      "router": 49,
+      "ack": 330,
+      "reply": 1077
+    },
+    {
+      "asr": 103,
+      "router": 58,
+      "ack": 259,
+      "reply": 982
+    }
+  ]
+}

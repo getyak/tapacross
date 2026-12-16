@@ -19,6 +19,7 @@ final class Speech {
     else { return nil }
     return Self.wav(samples)
   }
+  var onVoice: (() -> Void)?
   var onSection: ((Data) -> Void)?
   var onChunk: ((Data, String) -> Void)?
   var end: ((String, Bool, Double) -> Void)?
@@ -98,6 +99,7 @@ final class Speech {
       if samples.count > 6 * 512 { samples.removeFirst(512) }
       guard onset >= 2 else { return }
       speaking = true
+      onVoice?()
       voiced = 1
     }
     if rms < max(0.00065, noise * 1.9) {
@@ -128,7 +130,7 @@ final class Speech {
       onSection?(Self.wav(Array(samples.prefix(cut))))
       samples.removeFirst(cut)
     }
-    if quiet == hold - 6 && voiced >= 4 {
+    if quiet == 3 && voiced >= 4 {
       let key = UUID().uuidString
       ticket = key
       onChunk?(Self.wav(samples), key)

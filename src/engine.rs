@@ -42,6 +42,8 @@ impl Pending {
 }
 pub struct Engine {
     pub(crate) workspace: Arc<crate::workspace::Workspace>,
+    pub(crate) live: crate::live::Router,
+    pub(crate) last_local: Mutex<Option<Value>>,
     pub phone: Arc<Phone>,
     vision: crate::mac::Desktop,
     pub(crate) subtitles: Mutex<Option<(String, String, String)>>,
@@ -84,6 +86,8 @@ impl Engine {
         let feed = frames::stream(phone.clone());
         Ok(Arc::new(Self {
             workspace: Default::default(),
+            live: crate::live::Router::attach(),
+            last_local: Default::default(),
             phone,
             desktop: Default::default(),
             vision: Default::default(),
@@ -168,7 +172,10 @@ impl Engine {
                 None => query,
             };
             ensure!(!q.trim().is_empty(), "没有听清");
-            Ok::<_, anyhow::Error>((q, ms(start)))
+            let asr = ms(start);
+            let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+            let plan = self.live.plan(&q, &profiles).await;
+            Ok::<_, anyhow::Error>((q, asr, plan, ms(start) - asr))
         };
         let accept = async {
             if let Some(rx) = confirmation {
@@ -181,7 +188,7 @@ impl Engine {
         };
         let (transcript, accepted, state) = tokio::join!(listen, accept, self.agent_context());
         accepted?;
-        let (q, asr) = transcript?;
+        let (q, asr, plan, route_ms) = transcript?;
         let mut state = state?;
         {
             let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
@@ -197,7 +204,30 @@ impl Engine {
             + 1;
         self.agent.interrupt(epoch);
         let ready = ms(start);
-        let mut reply = self.agent.turn(self, epoch, &q, state).await?;
+        let mut reply = if let Some(plan) = plan {
+            let result = self.local_turn(epoch, plan).await;
+            let mut last = self.last_local.lock().await;
+            if self.epoch.load(Ordering::SeqCst) != epoch {
+                return Ok(json!({"superseded":true,"target":"上一句已中断"}));
+            }
+            match result {
+                Ok(r) => {
+                    *last = Some(json!({"request":q,"result":r["answer"]}));
+                    r
+                }
+                Err(err) => {
+                    self.agent
+                        .local_progress(epoch, "done", &err.to_string(), None);
+                    return Err(err);
+                }
+            }
+        } else {
+            if let Some(prev) = self.last_local.lock().await.take() {
+                state["previous_local_turn"] = prev;
+            }
+            self.agent.turn(self, epoch, &q, state).await?
+        };
+        reply["route_ms"] = json!(route_ms);
         reply["ready_ms"] = json!(ready);
         reply["command"] = json!(q);
         reply["epoch"] = json!(epoch);
@@ -205,10 +235,58 @@ impl Engine {
         reply["speech"] = json!(speech);
         reply["asr_ms"] = json!(if speech { asr } else { 0 });
         reply["total_ms"] = json!(ms(start));
-        if reply["verified"] == true {
-            reply["verified_ms"] = json!(ms(start));
+        if reply["verified"] == true
+            && let Some(last) = reply["events"].as_array().and_then(|v| v.last())
+            && let Some(t) = last["result_ms"].as_u64()
+        {
+            reply["verified_ms"] = json!(ready + t);
         }
         Ok(reply)
+    }
+
+    async fn local_turn(&self, epoch: u64, plan: crate::live::Plan) -> Result<Value> {
+        use crate::live::{MODEL, Plan};
+        let start = Instant::now();
+        self.agent
+            .local_progress(epoch, "acting", "正在操作 iPhone", None);
+        let (op, r) = match plan {
+            Plan::Open(id) => (
+                "open",
+                self.mobile(epoch, &json!({"op":"open","app":id})).await?,
+            ),
+            Plan::Home => ("home", self.mobile(epoch, &json!({"op":"home"})).await?),
+            Plan::Current => {
+                self.check(epoch)?;
+                let current = self.environment().await?;
+                (
+                    "current",
+                    json!({"target":format!("iPhone 当前是{}",current["phone"].as_str().unwrap_or_default()),"bundle":current["bundle"],"verified":true}),
+                )
+            }
+            Plan::Show => {
+                self.check(epoch)?;
+                self.phone.unlocked().await?;
+                frames::fresh(&mut self.feed.clone()).await?;
+                self.check(epoch)?;
+                (
+                    "show",
+                    json!({"target":"手机画面已就绪","mirror":true,"verified":true}),
+                )
+            }
+            Plan::Hide => (
+                "hide",
+                json!({"target":"收起手机镜像","mirror":false,"verified":true}),
+            ),
+        };
+        let elapsed = ms(start);
+        let text = r["target"].as_str().context("缺少操作结果")?;
+        self.agent
+            .local_progress(epoch, "done", text, r["mirror"].as_bool());
+        Ok(
+            json!({"model":MODEL,"target":text,"answer":text,"agent_ms":elapsed,"verified":r["verified"],"mirror":r["mirror"],
+            "events":[{"tool":"iphone","op":op,"bundle":r["bundle"],"app":r["opened"],"verified":r["verified"],"first_ms":0,
+                "dispatch_ms":r["dispatch_ms"],"first_seen_ms":r["first_seen_ms"],"result_ms":elapsed,"target":text}]}),
+        )
     }
 
     async fn screen(&self, id: &str) -> Result<Value> {
@@ -230,11 +308,11 @@ impl Engine {
         Ok(r)
     }
     pub(crate) async fn mobile(&self, epoch: u64, call: &Value) -> Result<Value> {
+        let start = Instant::now();
         let _gate = self.busy.lock().await;
         self.check(epoch)?;
         let _lock = self.phone.lock()?;
         self.phone.unlocked().await?;
-        let start = Instant::now();
         let op = call["op"].as_str().context("缺少手机操作")?;
         let arg = call["arg"].as_str().unwrap_or_default();
         let key = |s: &str| s.to_lowercase().replace(' ', "");
@@ -457,17 +535,49 @@ impl Engine {
         Ok(r)
     }
 
-    async fn wait_for_app(&self, bundle: &str, epoch: u64) -> Result<bool> {
-        let deadline = Instant::now() + Duration::from_secs(3);
+    // Activation is never replayed, even after an ambiguous transport error.
+    // Once the animation window passes, reduce polling and re-read the actual
+    // foreground for one WDA transport window. Stop still preempts every read.
+    async fn wait_for_app(
+        &self,
+        bundle: &str,
+        epoch: u64,
+        start: Instant,
+        name: &str,
+    ) -> Result<u64> {
+        let mut seen = None;
+        let wait = Instant::now();
+        let mut reconciling = false;
         loop {
             self.check(epoch)?;
-            if self.phone.foreground().await.is_ok_and(|app| app == bundle) {
-                return Ok(true);
+            let state = self.phone.active_ids().await;
+            self.check(epoch)?;
+            if let Ok(ids) = &state
+                && ids.iter().any(|id| id == bundle)
+            {
+                let first = *seen.get_or_insert_with(|| {
+                    self.agent.switching(epoch, &format!("正在切换到{name}"));
+                    ms(start)
+                });
+                if ids.len() == 1 {
+                    return Ok(first);
+                }
             }
-            if Instant::now() >= deadline {
-                return Ok(false);
+            if !reconciling && wait.elapsed() >= Duration::from_secs(3) {
+                self.agent
+                    .switching(epoch, &format!("正在核对{name}是否已打开"));
+                reconciling = true;
             }
-            tokio::time::sleep(Duration::from_millis(55)).await;
+            if wait.elapsed() >= Duration::from_secs(3) + crate::phone::RPC_TIMEOUT {
+                let reason = match state {
+                    Err(_) => "手机状态读取失败",
+                    Ok(ids) if ids.len() > 1 => "前台仍有多个应用或弹窗",
+                    _ => "目标应用未独占前台",
+                };
+                anyhow::bail!("{name}切换结果待确认，{reason}。请先查看手机，勿重复执行");
+            }
+            let interval = if reconciling { 250 } else { 55 };
+            tokio::time::sleep(Duration::from_millis(interval)).await;
         }
     }
     async fn navigate(
@@ -482,26 +592,29 @@ impl Engine {
         use crate::context;
         self.check(epoch)?;
         if op == Action::Open {
+            let mut dispatch = None;
+            let mut first_seen = None;
             if self.phone.foreground().await? != profile.bundle {
                 self.check(epoch)?;
-                self.phone.activate(&profile.bundle).await?;
-                ensure!(
-                    self.wait_for_app(&profile.bundle, epoch).await?,
-                    "已请求打开，请核对前台应用"
+                let ack = self.phone.activate(&profile.bundle).await;
+                dispatch = ack.is_ok().then(|| ms(start));
+                first_seen = Some(
+                    self.wait_for_app(&profile.bundle, epoch, start, &profile.names[0])
+                        .await?,
                 );
             }
             return Ok(
-                json!({"verified":true,"verified_ms":ms(start),"opened":profile.names[0],"bundle":profile.bundle,"target":format!("已打开{}",profile.names[0])}),
+                json!({"verified":true,"verified_ms":ms(start),"opened":profile.names[0],"dispatch_ms":dispatch,"first_seen_ms":first_seen,"bundle":profile.bundle,"target":format!("已打开{}",profile.names[0])}),
             );
         }
         if op == Action::Home {
             self.phone.home().await?;
-            ensure!(
-                self.wait_for_app("com.apple.springboard", epoch).await?,
-                "主屏幕未确认"
-            );
+            let dispatch = ms(start);
+            let first_seen = self
+                .wait_for_app("com.apple.springboard", epoch, start, "主屏幕")
+                .await?;
             return Ok(
-                json!({"target":"主屏幕","ambient":true,"verified":true,"verified_ms":ms(start)}),
+                json!({"target":"主屏幕","dispatch_ms":dispatch,"first_seen_ms":first_seen,"ambient":true,"verified":true,"verified_ms":ms(start)}),
             );
         }
         let mut raw = before?;

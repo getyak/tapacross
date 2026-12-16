@@ -230,6 +230,7 @@ typealias Reply = [String: Any]
       EventHotKeyID(signature: 0x5348_4431, id: 1), GetApplicationEventTarget(), 0, &key)
     if registered != noErr { menu.items[0].title = "显示或收起搭手" }
     speech.level = { [weak self] v in self?.orb.amount = v }
+    speech.onVoice = { [weak self] in self?.post("warm") }
     speech.onSection = { [weak self] chunk in self?.partials.append(chunk) }
     speech.onChunk = { [weak self] data, id in
       guard let self else { return }

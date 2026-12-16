@@ -199,7 +199,7 @@ impl Chat {
             thread: String::new(),
             model: model(),
         };
-        c.request("initialize",json!({"clientInfo":{"name":"sidehand","title":"搭手","version":"0.6.1"},"capabilities":{"experimentalApi":true}})).await?;
+        c.request("initialize",json!({"clientInfo":{"name":"sidehand","title":"搭手","version":"0.7.0"},"capabilities":{"experimentalApi":true}})).await?;
         c.pipe.send(json!({"method":"initialized"})).await?;
         let start=c.request("thread/start",json!({"ephemeral":true,"environments":[],"model":c.model,"serviceTier":tier(),"approvalPolicy":"never","sandbox":"read-only","baseInstructions":INSTRUCTIONS,"dynamicTools":registry()})).await?;
         c.thread = start["thread"]["id"].as_str().context("无会话")?.into();
@@ -249,9 +249,31 @@ impl Agent {
     pub fn status(&self) -> Value {
         self.state.borrow().clone()
     }
-    fn progress(&self, epoch: u64, phase: &str, message: &str, mirror: Option<bool>) {
+    pub(crate) fn progress(&self, epoch: u64, phase: &str, message: &str, mirror: Option<bool>) {
         if *self.stop.borrow() == epoch {
             self.state.send_replace(json!({"epoch":epoch,"phase":phase,"message":message,"mirror":mirror,"model":model()}));
+        }
+    }
+    pub(crate) fn switching(&self, epoch: u64, message: &str) {
+        if *self.stop.borrow() == epoch {
+            self.state.send_if_modified(|status| {
+                if status["phase"] != "acting" || status["epoch"] != epoch {
+                    return false;
+                }
+                status["message"] = json!(message);
+                true
+            });
+        }
+    }
+    pub(crate) fn local_progress(
+        &self,
+        epoch: u64,
+        phase: &str,
+        message: &str,
+        mirror: Option<bool>,
+    ) {
+        if *self.stop.borrow() == epoch {
+            self.state.send_replace(json!({"epoch":epoch,"phase":phase,"message":message,"mirror":mirror,"model":crate::live::MODEL}));
         }
     }
     pub async fn warm(&self) -> Result<()> {

@@ -7,6 +7,8 @@ use std::{
     time::Duration,
 };
 
+pub const RPC_TIMEOUT: Duration = Duration::from_secs(6);
+
 pub enum Gesture {
     Press(u32, u32),
     Flick(u32, u32, u32, u32),
@@ -28,7 +30,7 @@ impl Phone {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(6))
+            .timeout(RPC_TIMEOUT)
             .build()?;
         let credentials = || -> Result<(String, String)> {
             let cfg: Value = serde_json::from_slice(
@@ -131,7 +133,7 @@ impl Phone {
         );
         Ok(())
     }
-    pub async fn active(&self) -> Result<(String, String)> {
+    pub async fn active_ids(&self) -> Result<Vec<String>> {
         // activeAppInfo reads XCUIApplication.identifier, which forces
         // a full snapshot and can block the single WDA queue on video feeds.
         let apps = self.rpc("/wda/apps/list", None, true).await?;
@@ -141,7 +143,12 @@ impl Phone {
             .iter()
             .filter_map(|a| a["bundleId"].as_str())
             .filter(|s| !s.is_empty() && s.contains('.'))
+            .map(str::to_owned)
             .collect();
+        Ok(ids)
+    }
+    pub async fn active(&self) -> Result<(String, String)> {
+        let ids = self.active_ids().await?;
         ensure!(ids.len() == 1, "前台不唯一，等系统浮层关闭后再操作");
         Ok((ids[0].to_owned(), ids[0].to_owned()))
     }
