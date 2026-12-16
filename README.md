@@ -1,33 +1,12 @@
-# TapAcross · 搭手
+# TapAcross
 
-Control your Mac, browser and USB-connected iPhone by voice from the macOS menu bar.
+A Rust runtime for voice-driven automation on macOS and a USB-connected iPhone. A Swift client captures audio, a local speech server transcribes it, and a persistent Codex app-server session selects tools.
 
-> “电脑打开计算器，手机切到秒表，先别计时。”
->
-> “手机底下还有哪几个标签？”
->
-> “切回世界时钟。”
+[Build](#build) | [Architecture](#architecture) | [Tool interfaces](#tool-interfaces) | [Latency](#latency) | [Roadmap](#roadmap) | [Tests](#tests)
 
-TapAcross keeps the conversation going across devices. A Rust controller sends the confirmed transcript and live app context to ChatGPT. The model chooses tools and reads their results. A native Swift panel shows progress and lets you interrupt the current turn.
+## Build
 
-[中文使用指南](docs/live.md) · [How it works](#how-a-turn-works) · [Privacy](#data-and-access) · [Credits](NOTICE.md) · [MIT](LICENSE)
-
-## What you can try
-
-| Say this | What happens |
-| --- | --- |
-| “这页讲的是什么？” | Reads the active browser tab through macOS Accessibility. |
-| “总结这个 YouTube 视频，标出时间。” | Fetches public captions and shows a timestamped summary in a side panel. |
-| “让我看看手机。” | Opens a live USB preview of the iPhone on your Mac. |
-| “手机上翻到下一个视频。” | Sends a swipe and reads the resulting screen with local OCR on the Mac. |
-
-**Prototype 0.5.2.** Speech recognition is tuned for Mandarin. Voice and mirror frames stay on your Mac. Requested screen text and captions can reach ChatGPT. Actions can affect real accounts. Start with a test phone and the Clock app.
-
-## Run on macOS
-
-Install Rust 1.90+, Xcode command-line tools, uv, Node.js with npm, Chrome and the Codex CLI. Use ChatGPT sign-in. The prototype uses the experimental dynamic tools protocol tested with Codex 0.163.0. The current default is gpt-6.1-terra with low reasoning effort and priority service. Check your account's available models and [Fast mode usage](https://developers.openai.com/codex/speed/). Override SIDEHAND_MODEL and SIDEHAND_TIER in the controller environment if necessary.
-
-The app still builds as `Sidehand.app` and uses the original Sidehand settings and cache paths. The Rust package is named `velotap`.
+Requires macOS, Xcode Command Line Tools, Rust 1.90+, [uv](https://github.com/astral-sh/uv), Node.js with npm, and the [Codex CLI](https://github.com/openai/codex) signed in with ChatGPT. The dynamic tool protocol is experimental. Version 0.5.2 was tested with Codex CLI 0.163.0.
 
 ```sh
 git clone https://github.com/getyak/tapacross.git
@@ -40,29 +19,103 @@ cargo build --release --locked
 open target/release/Sidehand.app
 ```
 
-The native build is locally signed. Install it at its final location before granting Accessibility. A changed development signature may require removing that entry and adding the new build in System Settings. Enable the microphone when prompted. Click the microphone once to keep listening across replies. Option-click records a single manual clip of about 16 seconds maximum. Control–Option–Space toggles the panel. The stop button interrupts the current turn, ends listening and closes the preview. An action already dispatched can still finish. Use 新对话 for a fresh model thread. The Chrome workspace persists separately.
+The Cargo package is still named `velotap`. The macOS bundle retains the name `Sidehand.app` and its existing settings paths. Grant Accessibility to the copy you run. Rebuilding with an ad hoc signature may require renewing that grant. Microphone access is only required for voice input.
 
-For phone actions, set up [iPhone Use](https://github.com/zhongerxin/iPhone-use) and its signed WebDriverAgent, get a successful READY and open its preview. Keep the phone unlocked. TapAcross reuses the existing session, device cache and operation lock. If the session changes, restart TapAcross. To run just the web UI instead of the native app, use ./scripts/start.sh and visit [the local console](http://127.0.0.1:18280/). Run one controller at a time.
+| Component | Setup |
+| --- | --- |
+| iPhone | Start [iPhone Use](https://github.com/zhongerxin/iPhone-use) with a signed WebDriverAgent runner. Wait for `READY`, open the preview, and keep the device unlocked. Restart TapAcross if the session ID changes. |
+| Isolated browser | Install Google Chrome. The browser installer puts Playwright Core in `~/.cache/sidehand`. |
+| Video captions | Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) at `~/.local/bin/yt-dlp` or on the worker's `PATH`. Only public caption tracks are requested. |
 
-## How a turn works
+To run the web console instead, quit the native app and run `./scripts/start.sh`. Both clients use the same controller port. Set `SIDEHAND_MODEL` and `SIDEHAND_TIER` in the controller environment to override `gpt-6.1-terra` and `priority`. Availability and usage charges depend on the signed-in account.
 
-* Local SenseVoice prepares a transcript during a pause. Resuming speech revokes the provisional turn. Only a confirmed transcript reaches the model. Native continuous listening joins multiple recognition windows for long utterances.
-* Rust collects foreground names concurrently. A warm [Codex app-server](https://developers.openai.com/codex/app-server/) thread receives the original words and available context. The tool registry in src/agent.rs supplies iphone, computer, youtube, browser, together and pause_listening. Profiles map observed UI elements and installed app names to device operations. There is no command phrase parser.
-* The model can answer, chain calls or run independent Mac and phone actions concurrently. Each call has an ID. Receipts distinguish execution evidence from a request that was only dispatched. The model can still make mistakes. Inspect the screen after an uncertain action. New confirmed speech can interrupt a pending response.
-* Native controls depend on accessible labels and roles. Custom-drawn views may be invisible. For the foreground browser tab, computer.page reads the active accessibility web area and extracts static body text, links and headings. It omits browser chrome and form input values. It does not perform OCR. The independent browser worker uses Playwright with a separate Chrome profile in ~/.cache/sidehand/chrome. It cannot inherit logins from personal Chrome. The phone preview is read-only. CLI calls return mirror instructions without a window to display them.
+## Architecture
 
-## Video and phone tools
+```text
+Swift / AppKit or web client
+       |  HTTP on 127.0.0.1:18280
+       v
+Rust / Axum + Tokio
+       |-- PCM WAV ---------> SenseVoice on 127.0.0.1:18281
+       |-- JSON-RPC stdio --> Codex app-server <--> ChatGPT
+       |-- native worker ---> macOS Accessibility / Vision
+       |-- Node.js worker --> Playwright / Chrome
+       |-- HTTP ------------> WebDriverAgent
+       +-- USB frame feed <-- iPhone Use bridge
+```
 
-* YouTube uses the selected browser window via macOS Accessibility. The system opens links in the running browser according to its tab preferences. Choose from live video links, then ask for comments or a timed summary. When the browser is in the background, read-only caption requests can follow one unambiguous selected video. The comments tool reports page readability and confirmed scrolling separately. Keep the browser in front for clicks and scrolling.
-* Install [yt-dlp](https://github.com/yt-dlp/yt-dlp#subtitle-options) in ~/.local/bin or the app PATH for public captions. No browser cookies are imported. The native panel shows the final answer after a successful caption read. The last transcript stays in memory for the same video and language until replaced or reset. A missing track, a network error or a different selected video can prevent a summary.
-* The phone tool supplies live element keys to distinguish repeated labels. For animated feeds, local Vision OCR reads a fresh USB frame. Its coordinates are thousandths of the viewport, separate from accessibility points. A press or flick checks the app, uses a shallow WDA snapshot during dispatch, then restores the previous depth before releasing the shared lock. Inspect the returned frame text for the outcome. A successful gesture alone does not prove the content changed. For custom editors the keys operation can tap English letters and spaces on the observed iOS keyboard. Always check the reply target and draft before sending.
-* Spoken app names are compared against installed names and aliases. The model sees the original transcription plus matching suggestions. A match cannot trigger an action by itself. To measure latency, separate ASR, time to first tool call, device dispatch, observation and the final model reply. Cloud inference, subtitle retrieval and device rendering have different latencies.
+### Turn lifecycle
 
-## Data and access
+1. **Prepare.** The [native audio gate](native/Audio.swift) processes 32 ms frames. After a pause, it starts transcription six frames (192 ms) before the endpoint. The [engine](src/engine.rs) runs recognition, endpoint confirmation, and foreground app discovery concurrently.
+2. **Commit.** Resumed speech cancels the provisional request. Only a confirmation with the matching request ID releases the transcript. Long utterances span several recognition windows and produce one model request. The default [SenseVoice configuration](scripts/sensevoice.py) expects 16 kHz mono PCM16 and recognizes Mandarin.
+3. **Dispatch.** The [agent loop](src/agent.rs) sends the transcript, foreground context, and possible installed app names to an ephemeral model thread. It caches completed tool results by call ID within the turn. Repeating the same call ID returns the cached result. A fresh ID can still repeat an action.
+4. **Interrupt.** Stop or a newer committed turn advances the controller epoch. The previous turn loses permission to publish progress or dispatch further steps. An action already sent to the OS can still complete.
 
-The app starts a model warm-up turn at launch. ChatGPT receives confirmed text, conversation history, foreground app names and requested tool results. These can include installed apps, control labels, form contents, requested phone OCR text, captions or page text. Microphone audio and mirror frames stay local. Use a trusted Mac and a test device. Keep the preview hidden around sensitive data. The localhost services on 18280 and 18281 must not be proxied. Web requests require the expected Host, Origin and custom header. Local processes can still invoke the controller. Provider policies and browser history apply independently of the ephemeral thread.
+### Device I/O
 
-## Verify
+The [phone adapter](src/phone.rs) serializes device actions with the shared iPhone Use operation lock. For coordinate gestures it saves WebDriverAgent's `snapshotMaxDepth`, sets it to 1, checks the foreground bundle, then dispatches the gesture. A separate Tokio task owns the lock and attempts to restore the previous depth even if the requesting turn is cancelled.
+
+The [frame reader](src/frames.rs) keeps only the newest JPEG in a Tokio watch channel. [Vision OCR](native/OCR.swift) runs on the Mac. The gesture response can include a fresh OCR observation, saving a second model round trip. A receipt with `sent: true` and `verified: false` means the action was dispatched and its effect still needs checking.
+
+## Tool interfaces
+
+[Tool schemas](src/agent.rs) define the operations available to the model. These are internal calls. The HTTP API accepts text or audio turns.
+
+| Tool | Execution path |
+| --- | --- |
+| `computer` | [Accessibility worker](native/Desktop.swift) reads the foreground app, clicks controls, and extracts the active tab's text while skipping editable fields. |
+| `browser` | [Playwright worker](scripts/browser.cjs) maintains its own Chrome profile under `~/.cache/sidehand/chrome`. It does not share the active browser's cookies. |
+| `iphone` | [UI tree](src/context.rs) for labeled controls and repeated row keys. OCR for animated screens. XML positions use device points. OCR positions use thousandths of the viewport from the top left. |
+| `youtube` | [Browser adapter](native/YouTube.swift) selects video links and checks scroll movement. The [caption reader](src/video.rs) matches the video ID before and after fetching subtitles and caches the last track by ID and language. |
+| `together` | Runs independent `computer` and `iphone` operations concurrently with `tokio::join!`. |
+| `pause_listening` | Signals the native client to stop listening. |
+
+### Local API
+
+Inspect the running controller without starting a model turn or operating a device.
+
+```sh
+curl --noproxy '*' -fsS -X POST http://127.0.0.1:18280/api/status \
+  -H 'Origin: http://127.0.0.1:18280' \
+  -H 'X-VeloTap: local'
+```
+
+| POST route | Contract |
+| --- | --- |
+| `/api/text` | JSON body such as `{"text":"Which app is in front?"}`. Returns the completed turn and tool events. |
+| `/api/voice` | A complete PCM WAV utterance. Bypasses the microphone endpoint detector. |
+| `/api/prepare/{id}` and `/api/end/{id}` | Start provisional recognition and finish it with a matching `confirm` or `cancel` body on a separate request. Use a UUID for `{id}`. |
+| `/api/frame` | Send the last `X-Frame` sequence as `X-After-Frame`. Returns a JPEG, 204 on wait timeout, or 423 when preview access is blocked. |
+| `/api/stop` | Interrupt the active turn and return the new epoch. |
+
+**Trust boundary.** The [HTTP guard](src/web.rs) checks Host, Origin, and a custom header. Local processes can supply all three. Keep both services on loopback. Audio and JPEG frames stay local. Confirmed transcripts, app names, and requested tool results can reach ChatGPT, including page text, OCR output, and captions. Tools can modify real accounts.
+
+## Latency
+
+One warm-session trace from 0.5.1, using a synthetic Mandarin WAV and a physical iPhone. The request advanced a video feed by one swipe. The trace excludes microphone capture and endpoint detection.
+
+| Field | Sample | Clock |
+| --- | ---: | --- |
+| `asr_ms` | 104 ms | Request start to completed transcription |
+| `events[0].first_ms` | 6,093 ms | Agent turn start to first tool request |
+| `events[0].dispatch_ms` | 587 ms | Mobile operation timer through gesture dispatch and WDA settings restoration |
+| `events[0].result_ms` | 7,142 ms | Agent turn start to tool result, including observation |
+| `total_ms` | 12,604 ms | Request start to final model response |
+
+The first tool call took **1,049 ms** from dispatch request to result (`7,142 - 6,093`). The 587 ms dispatch interval falls inside that window. The wait for the first tool request was nearly six times as long as the tool call itself. This single trace cannot establish a latency percentile.
+
+## Roadmap
+
+Proposed work, in implementation order. The checks below define how each change will be evaluated.
+
+| Priority | Implementation | Validation |
+| --- | --- | --- |
+| 1. Trace the full turn | Carry a turn ID and monotonic timestamps from the last voiced frame through model dispatch, WDA acknowledgment, first changed frame, and final reply. | Report cold and warm p50/p95 separately, with sample counts, failed turns, and device details. |
+| 2. Reduce time to first action | Replay identical transcripts and tool schemas against available model and service tier combinations. Prewarm workers while the microphone is active. | Compare time to first correct dispatch, wrong-device rate, and tool calls per task against the current configuration. |
+| 3. Verify screen transitions | Bind OCR targets to a frame sequence and foreground bundle. Compare stable UI landmarks before and after a gesture. | Replay stale frames, delayed animations, modal overlays, and duplicate calls. One requested swipe should advance exactly one item. |
+| 4. Recover USB sessions | Detect a replaced WDA session, retire the old frame stream, and reacquire the device lock before accepting new actions. | Disconnect during a write and reconnect without restarting the app. An uncertain write must never replay automatically. |
+
+## Tests
 
 ```sh
 cargo test --locked
@@ -71,11 +124,13 @@ swiftc native/Audio.swift tests/main.swift -o target/gatecheck
 target/gatecheck
 ```
 
-Optional integration checks on macOS use the locally installed speech model and a temporary Chrome profile. The Chrome test requires Accessibility and briefly brings a synthetic page to the foreground. It checks both computer.page and computer.read for body content, isolation of the inactive tab and exclusion of form data.
+The optional integration tests require the dependencies installed above. The speech fixtures use FFmpeg and the macOS Tingting voice. The Chrome test brings a temporary profile to the foreground and checks that inactive tabs and input values stay out of the page snapshot.
 
 ```sh
 ~/.cache/sidehand/asr/bin/python -B tests/speech.py
 NODE_PATH="$HOME/.cache/sidehand/node_modules" node tests/page.cjs
 ```
 
-With the app running and Clock in front on a test iPhone, python3 scripts/bench.py sends a synthetic Mandarin clip, follows up by text, switches real Clock tabs and interrupts a response. Requires ffmpeg and the macOS Tingting voice. The test uses model allowance. It checks the observed tool sequence, so alternative plans can fail the assertion. A file upload excludes speech endpointing. The older browser stress fixture uses a virtual microphone and fixed intervals. Earlier local-router times in docs are historical and do not measure ChatGPT.
+For a live device check, start the app, put Clock in the foreground on an unlocked test iPhone, and run `python3 scripts/bench.py`. It changes Clock tabs, interrupts a model turn, and consumes model quota. The fixture asserts a specific tool sequence, so a different valid plan can fail the test.
+
+[MIT license](LICENSE) | [Dependencies and attribution](NOTICE.md)
