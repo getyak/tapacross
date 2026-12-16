@@ -1,0 +1,16 @@
+[package]
+name = "velotap"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+description = "Local, interruptible iPhone voice controls over an existing WebDriverAgent session"
+[dependencies]
+anyhow = "1"
+serde = {version="1", features=["derive"]}
+serde_json = "1"
+tokio = {version="1",features=["macros","rt-multi-thread","sync","time","process","io-util","net","signal"]}
+axum = "0.8"
+reqwest = {version="0.12",default-features=false,features=["json","multipart"]}
+jpeg-decoder = { version = "0.3", default-features=false }
+roxmltree = "0.20"

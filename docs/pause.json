@@ -1,0 +1,52 @@
+{
+  "gap_ms": 100,
+  "events": [
+    {
+      "type": "cancel",
+      "data": {
+        "accepted": true
+      }
+    },
+    {
+      "type": "prepare",
+      "data": {
+        "error": "已丢弃未说完的指令"
+      }
+    },
+    {
+      "type": "cancel",
+      "data": {
+        "accepted": true
+      }
+    },
+    {
+      "type": "prepare",
+      "data": {
+        "error": "已丢弃未说完的指令"
+      }
+    },
+    {
+      "type": "confirm",
+      "data": {
+        "accepted": true
+      }
+    },
+    {
+      "type": "prepare",
+      "data": {
+        "error": "未识别为导航指令：打开秒表,今天天气怎么样。"
+      }
+    }
+  ],
+  "after": {
+    "asr_ms": 0,
+    "command": "世界时钟",
+    "noop": true,
+    "profile": 0,
+    "speech": false,
+    "target": "世界时钟",
+    "total_ms": 527,
+    "verified": true,
+    "verified_ms": 527
+  }
+}

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VeloTap · iPhone</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><b><i>⌁</i> VeloTap</b><div><span id="dot"></span><span id="conn">预览已关闭</span></div><button id="stop">■　停止　<kbd>Esc</kbd></button></header>
+<main>
+<section class="stage">
+<div id="phone"><img id="screen" alt="已连接的 iPhone" hidden><div id="veil">iPhone<br><small>画面仅在本机预览</small></div></div>
+<button id="preview">显示手机画面</button>
+</section>
+<section class="work">
+<small>01　/　语音控制</small>
+<div class="row title"><h1 id="app">iPhone</h1><div id="switcher"></div></div>
+<p id="intro">说出标签名，也可以用「再」连接多个步骤。</p>
+<div id="actions"></div>
+<form id="form"><input id="query" type="text" maxlength="100" autocomplete="off" placeholder="输入指令，例如「打开秒表」" aria-label="指令"><button type="submit">执行 ↵</button></form>
+<div class="sound"><button id="mic">●　开启语音</button><span id="level"></span><em id="voice">仅在本机识别</em></div>
+<div class="row"><small>02　/　真机回执</small><span id="status" role="status">等待指令</span></div>
+<div id="heard"></div><div class="metrics"><div>语音识别<strong id="asr">—</strong></div><div>发出动作<strong id="sent">—</strong></div><div>确认选中<strong id="end">—</strong></div></div>
+<ol id="log" aria-live="polite"></ol>
+<footer>单位 ms · 三项计时从收到指令或完整音频起算。尾音按语音活动估算。<br>停止会撤销尚未发出的动作，已发出的点击无法撤回。</footer>
+</section>
+</main><script src="/app.js"></script>
+</body></html>

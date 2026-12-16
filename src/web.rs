@@ -1,0 +1,112 @@
+use crate::engine::Engine;
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+
+const ADDR: &str = "127.0.0.1:18280";
+async fn guard(req: Request, next: Next) -> Response {
+    let head = req.headers();
+    let matches = |k: &str, val: &str| head.get(k).is_some_and(|h| h == val);
+    if !matches("host", ADDR)
+        || (req.uri().path().starts_with("/api/")
+            && (!matches("x-velotap", "local") || !matches("origin", "http://127.0.0.1:18280")))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut res = next.run(req).await;
+    for (n, v) in [
+        ("cache-control", "no-store"),
+        ("x-frame-options", "DENY"),
+        ("x-content-type-options", "nosniff"),
+        (
+            "content-security-policy",
+            "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
+        ),
+    ] {
+        res.headers_mut().insert(n, HeaderValue::from_static(v));
+    }
+    res
+}
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+type App = State<Arc<Engine>>;
+fn output(r: anyhow::Result<serde_json::Value>) -> Response {
+    match r {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":format!("{err}")})),
+        )
+            .into_response(),
+    }
+}
+async fn frame(State(e): App) -> Response {
+    if e.phone.permit().is_err() {
+        return StatusCode::LOCKED.into_response();
+    }
+    e.feed.wake();
+    let mut rx = e.feed.rx.clone();
+    if let Some(f) = rx
+        .borrow_and_update()
+        .clone()
+        .filter(|f| f.at.elapsed() < Duration::from_millis(350))
+    {
+        return (
+            [
+                ("content-type", "image/jpeg"),
+                ("x-frame", &f.seq.to_string()),
+            ],
+            f.jpeg,
+        )
+            .into_response();
+    }
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+pub async fn serve(e: Arc<Engine>) -> anyhow::Result<()> {
+    let app=Router::new()
+     .route("/",get(||async{Html(include_str!("../static/index.html"))}))
+     .route("/app.js",get(||async{([("content-type","text/javascript")],include_str!("../static/app.js"))}))
+     .route("/listen.js",get(||async{([("content-type","text/javascript")],include_str!("../static/listen.js"))}))
+     .route("/style.css",get(||async{([("content-type","text/css")],include_str!("../static/style.css"))}))
+     .route("/api/frame",post(frame))
+     .route("/api/info",post(|State(e):App|async move{
+        let cards=e.profiles.iter().map(|p| json!({"name":p.names[0],"tabs":p.tabs.iter().map(|a|&a[0]).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        Json(json!({"name":e.profiles[e.selected()].names[0],"profiles":cards,"active":e.selected()}))
+     }))
+     .route("/api/stop",post(|State(e):App|async move{Json(json!({"stopped":true,"epoch":e.stop()}))}))
+     .route("/api/text",post(|State(e):App,Json(t):Json<Text>|async move{output(e.run(t.text,None).await)}))
+     .route("/api/prepare/{id}",post(|State(e):App,Path(id):Path<String>,b:Bytes|async move{
+        let result=async {
+            let rx=e.pending.begin(id.clone())?;
+            let outcome=e.process(String::new(),Some(b.to_vec()),Some(rx)).await;
+            e.pending.finish(&id,false);
+            outcome
+        }.await;
+        output(result)
+     }))
+     .route("/api/end/{id}",post(|State(e):App,Path(id):Path<String>,b:Bytes|async move{
+        Json(json!({"accepted":e.pending.finish(&id,b.as_ref()==b"confirm")}))
+     }))
+     .route("/api/voice",post(|State(e):App,b:Bytes|async move{output(e.run(String::new(),Some(b.to_vec())).await)}))
+     .layer(DefaultBodyLimit::max(512000))
+     .layer(middleware::from_fn(guard)).with_state(e);
+    let address = tokio::net::TcpListener::bind(ADDR).await?;
+    eprintln!("VeloTap  http://{ADDR}  ·  Ctrl-C to disconnect");
+    axum::serve(address, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}

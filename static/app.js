@@ -1,0 +1,175 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const send = (path,body,type='application/json') => fetch('/api/'+path,{
+  method:'POST',headers:{'X-VeloTap':'local','Content-Type':type},body,cache:'no-store'
+});
+let preview=false, url='',busy=false, epoch=0, mic=null;
+const status = str => {$('status').textContent=str};
+function entry(text,detail){
+  const li=document.createElement('li'), note=document.createElement('span');
+  note.textContent=detail;
+  li.append(document.createTextNode(text),note);
+  $('log').prepend(li);
+  while($('log').children.length>3)$('log').lastChild.remove();
+}
+function clearFrame(){
+  $('screen').hidden=true; $('screen').removeAttribute('src'); $('veil').hidden=false;
+  $('dot').classList.remove('live');
+  if(url)URL.revokeObjectURL(url);
+  url='';
+}
+function hide(){
+  preview=false; clearFrame(); $('conn').textContent='预览已关闭';
+  $('preview').textContent='显示手机画面';
+}
+async function poll(){
+  if(!preview || document.hidden)return;
+  try{
+    const r=await send('frame');
+    if(!r.ok)throw Error('No frame');
+    const frame=await r.blob();
+    if(!preview || document.hidden)return;
+    const old=url;url=URL.createObjectURL(frame);$('screen').src=url;
+    $('screen').hidden=false;$('veil').hidden=true;
+    $('dot').classList.add('live');$('conn').textContent='USB · 实时画面';
+    if(old)URL.revokeObjectURL(old);
+  }catch{
+    clearFrame();$('conn').textContent='画面暂停';
+  }
+  if(preview)setTimeout(poll,110);
+}
+$('preview').onclick=()=>{
+  if(preview){hide();return}
+  preview=true;$('preview').textContent='隐藏手机画面';poll();
+};
+async function act(text,wav,lastVoice,prepared){
+  if(!wav && /^(停止|停|取消|stop)$/i.test(text.trim())){stop();return}
+  if(busy&&!wav)return;
+  const stamp=epoch;
+  busy=true;
+  status(wav?'正在识别语音':'正在读取手机');
+  $('asr').textContent=$('sent').textContent=$('end').textContent='—';
+  try{
+    const res=prepared?await prepared.response:await (wav?send('voice',wav,'audio/wav'):send('text',JSON.stringify({text})));
+    if(!res)throw Error('请求未确认');
+    const item=await res.json();
+    if(epoch!==stamp)return;
+    if(!res.ok)throw Error(item.error||'未确认');
+    if(item.stopped){stop(false);return}
+    $('asr').textContent=item.speech?item.asr_ms:'—';
+    $('sent').textContent=item.sent_ms??'—';$('end').textContent=item.verified_ms;
+    const dest=item.target||item.opened;if(lastVoice==null)$('heard').textContent='';
+    if(item.profile!==active)render(item.profile);
+    if(lastVoice!=null){
+      const elapsed=Math.round(performance.now()-lastVoice);
+      $('heard').textContent='尾音至回执约 '+elapsed+' ms';
+    }
+    status((item.noop?'已在此页 · ':'已确认 · ')+dest);
+    entry(item.command,item.steps?item.steps.length+' 步已确认':item.visible_ms!=null?'高亮 '+item.visible_ms+' ms':'已核实 '+dest);
+  }catch(err){
+    if(stamp===epoch){status('未完成');entry(err.message,'请检查手机')}
+  }finally{if(epoch===stamp)busy=false}
+}
+$('form').onsubmit=ev=>{ev.preventDefault();const t=$('query').value.trim();if(t){act(t);$('query').value=''}};
+let profiles=[],active=-1;
+function render(index){
+  const p=profiles[index];if(!p)return;
+  active=index;
+  $('app').textContent=p.name;
+  $('query').placeholder='输入指令，例如「打开'+p.tabs[0]+'」';
+  $('actions').replaceChildren();
+  $('switcher').replaceChildren();
+  for(const other of profiles){
+    const b=document.createElement('button');b.textContent='打开'+other.name;
+    b.onclick=()=>act(b.textContent);$('switcher').append(b);
+  }
+  for(const label of p.tabs){
+    const b=document.createElement('button');b.textContent=label;
+    b.onclick=()=>act(label);$('actions').append(b);
+  }
+}
+send('info').then(r=>r.json()).then(p=>{
+  profiles=p.profiles;render(p.active);
+}).catch(()=>status('服务未连接'));
+function pcm(blocks,rate){
+  const samples=Float32Array.from(blocks.flatMap(b=>Array.from(b)));
+  const ratio=rate/16000,n=Math.floor(samples.length/ratio);
+  const bytes=new ArrayBuffer(44+2*n), v=new DataView(bytes);
+  const tag=(offset,s)=>[...s].forEach((ch,i)=>v.setUint8(offset+i,ch.charCodeAt(0)));
+  const u16=(off,k)=>v.setUint16(off,k,true), u32=(off,k)=>v.setUint32(off,k,true);
+  tag(0,'RIFF');u32(4,36+n*2);tag(8,'WAVEfmt ');u32(16,16);u16(20,1);u16(22,1);
+  u32(24,16000);u32(28,32000);u16(32,2);u16(34,16);tag(36,'data');u32(40,2*n);
+  for(let i=0;i<n;i++){
+    const value=samples[Math.floor(i*ratio)];
+    v.setInt16(44+i*2,Math.max(-1,Math.min(1,value))*32767,true);
+  }
+  return bytes;
+}
+function off(){
+  if(mic){
+    mic.stream.getTracks().forEach(t=>t.stop());
+    mic.ctx.close();mic=null;
+  }
+  $('mic').classList.remove('on');$('mic').textContent='●　开启语音';
+  $('voice').textContent='仅在本机识别';$('level').style.setProperty('--l','0%');
+}
+function stop(notify=true){
+  epoch++;busy=false;off();hide();
+  if(notify)send('stop').then(r=>{if(!r.ok)status('未能确认停止')}).catch(()=>status('未能确认停止'));
+  status('已停止 · 请核对在途点击');
+}
+$('stop').onclick=()=>stop();
+window.addEventListener('keydown',ev=>{if(ev.key==='Escape')stop()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
+$('mic').onclick=async()=>{
+  if(mic){off();return}
+  const stamp=epoch;
+  $('mic').disabled=true;
+  let stream;
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+    if(stamp!==epoch || document.hidden){stream.getTracks().forEach(t=>t.stop());return}
+    const ctx=new AudioContext({sampleRate:16000});
+    mic={ctx,stream};
+    await ctx.audioWorklet.addModule('/listen.js');
+    if(!mic || ctx!==mic.ctx)return;
+    const node=new AudioWorkletNode(ctx,'listen');
+    ctx.createMediaStreamSource(stream).connect(node).connect(ctx.destination);
+    let tail=[],blocks=[],quiet=0,lastVoice,prepared;
+    node.port.onmessage=({data})=>{
+      if(!mic || mic.ctx!==ctx)return;
+      const loud=Math.sqrt(data.reduce((sum,x)=>sum+x*x,0)/data.length);
+      $('level').style.setProperty('--l',Math.min(loud*1000,100)+'%');
+      if(!blocks.length && loud<0.018){
+        tail.push(data);if(tail.length>5)tail.shift();return;
+      }
+      if(!blocks.length){blocks=tail;tail=[];quiet=0;$('voice').textContent='正在听…'}
+      blocks.push(data);quiet=loud<0.012?quiet+1:0;
+      if(!quiet){
+        lastVoice=performance.now();
+        if(prepared){
+          send('end/'+prepared.id,'cancel','text/plain').catch(()=>{});
+          prepared=null;
+        }
+      }
+      // Start read-only work after 64 ms. Never confirm if speech resumed.
+      if(quiet===2 && blocks.length>=9 && blocks.length<297 && !busy){
+        const id=crypto.randomUUID();
+        prepared={id,response:send('prepare/'+id,pcm(blocks,ctx.sampleRate),'audio/wav').catch(()=>null)};
+      }
+      if(quiet>=5 || blocks.length>=300){
+        if(blocks.length>=12 && blocks.length<300){
+          if(prepared)send('end/'+prepared.id,'confirm','text/plain').catch(()=>{});
+          act('',prepared?true:pcm(blocks,ctx.sampleRate),lastVoice,prepared);
+        }
+        else if(blocks.length>=300)status('请用一句短指令');
+        prepared=null;blocks=[];$('voice').textContent='等待语音';
+      }
+    };
+    await ctx.resume();
+    $('mic').classList.add('on');$('mic').textContent='■　关闭语音';$('voice').textContent='等待语音';
+  }catch{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    off();status('请检查麦克风权限和浏览器支持');
+  }finally{$('mic').disabled=false}
+};

@@ -1,0 +1,11 @@
+# Credits and boundaries
+
+VeloTap is an independent implementation. It is not affiliated with OpenAI, Apple or Appium. The repository contains its own Rust engine, browser UI, profiles and tests. It does not redistribute a signed runner, phone session, model weights, voice recordings or the upstream USB bridge.
+
+- [iPhone Use](https://github.com/zhongerxin/iPhone-use), MIT, copyright © 2026 ZHONG XIN. VeloTap uses the installed bridge as a separate process and follows its lock, session and pause conventions. See [its license](https://github.com/zhongerxin/iPhone-use/blob/main/LICENSE).
+- [Appium WebDriverAgent](https://github.com/appium/WebDriverAgent) provides XCTest device operations. It is managed by iPhone Use.
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) provides the local speech server. The download script fetches [converted Whisper weights](https://huggingface.co/ggerganov/whisper.cpp) separately. See the [Whisper license](https://github.com/openai/whisper/blob/main/LICENSE).
+- [Open Skydive](https://github.com/Rikinshah787/open-skydive/blob/786b784db7d20a803b5328fbe234c89ab324a5ec/src/agent/live.rs#L803-L824) informed the decision to keep listening while an action is running. [Skydive](https://openai.com/index/meet-skydive/) is a reference for the interaction.
+- [Open iPhone Use](https://github.com/semsturgut/open-iphone-use) and [xhoantran/iphone-use](https://github.com/xhoantran/iphone-use) are alternative device transports. Neither is linked into this prototype.
+
+Rust dependencies are pinned in Cargo.lock. The MIT license applies to the original VeloTap work. Upstream code and services retain their own terms.

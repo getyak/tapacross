@@ -1,0 +1,5 @@
+{
+  "bundle":"com.apple.AppStore",
+  "names":["App Store","应用商店"],
+  "tabs":[["今天","Today"],["游戏","Games"],["应用","Apps","App"],["Arcade"],["搜索","Search"]]
+}

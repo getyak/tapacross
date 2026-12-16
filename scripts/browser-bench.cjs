@@ -1,0 +1,76 @@
+// Chrome supplies the synthetic microphone. WDA acts on a REAL iPhone.
+const { chromium } = require('playwright-core');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const url = 'http://127.0.0.1:18280/';
+const phrases = ['打开秒表', '打开计时器', '打开闹钟', '世界时钟'];
+const expected = phrases.map(x => x.replace('打开', ''));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(),'velotap-'));
+function track() {
+  const parts = [];
+  for (const phrase of phrases) {
+    const file = path.join(temp, 'voice.aiff');
+    execFileSync('say', ['-v','Tingting','-r','165','-o',file,phrase]);
+    const bytes = execFileSync('ffmpeg', ['-v','error','-i',file,'-ar','48000','-ac','1','-f','s16le','-']);
+    fs.unlinkSync(file);
+    parts.push(Buffer.alloc(96000*2),bytes);
+  }
+  const data = Buffer.concat([...parts,...parts,...parts,Buffer.alloc(96000*3)]);
+  const file = path.join(temp,'sample.wav');
+  execFileSync('ffmpeg',['-v','error','-f','s16le','-ar','48000','-ac','1','-i','-',file],{input:data});
+  return { file, duration: data.length/96 };
+}
+async function run() {
+  const { file, duration } = track();
+  const browser = await chromium.launch({channel:'chrome',headless:true,args:[
+    '--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
+    '--use-file-for-fake-audio-capture='+file+'%noloop'
+  ]});
+  try {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.getByRole('button',{name:'打开时钟',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('已确认 · 时钟'));
+    await page.getByRole('button',{name:'世界时钟',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('· 世界时钟'));
+    await page.getByText('显示手机画面').click();
+    await page.waitForSelector('img:visible',{timeout:5300});
+    const records=[], confirmed=new Set();
+    page.on('request',r=>{
+      if(r.url().includes('/api/end/') && r.postData()==='confirm')confirmed.add(r.url().split('/').pop());
+    });
+    page.on('response',async r=>{
+      if (!r.url().endsWith('/voice') &&
+        !(r.url().includes('/api/prepare/') && confirmed.has(r.url().split('/').pop()))) return;
+      const index=records.length;
+      const row={expected:expected[index%4]};
+      records.push(row);
+      Object.assign(row,await r.json());
+      row.success=Boolean(row.verified && !row.noop && row.target===row.expected);
+      if(row.success){
+        await page.waitForFunction(i=>window.endTimes?.length>i,index,{timeout:1500}).catch(()=>{});
+        row.browser_ms=await page.evaluate(i=>window.endTimes[i]??null,index);
+      }
+      console.log(JSON.stringify(row));
+    });
+    await page.evaluate(()=>{
+      window.endTimes=[];
+      const heard=document.querySelector('#heard');
+      new MutationObserver(()=>{
+        const m=heard.textContent.match(/(\d+) ms/);
+        if(m)window.endTimes.push(Number(m[1]));
+      }).observe(heard,{childList:true});
+    });
+    await page.locator('#mic').click();
+    await page.waitForTimeout(duration+600);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    const ms=records.filter(r=>r.success && r.browser_ms).map(r=>r.browser_ms).sort((a,b)=>a-b);
+    const p=f=>ms[Math.ceil(ms.length*f)-1];
+    console.log(JSON.stringify({n:12,responses:records.length,measured:ms.length,p50:p(.5),p95:p(.95),under_1s:ms.filter(x=>x<1000).length}));
+    if(records.length!==12 || ms.length!==12)process.exitCode=1;
+  } finally {await browser.close()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));
