@@ -1,14 +1,37 @@
-# 搭手 · Sidehand
+# TapAcross · 搭手
 
-A menu-bar voice assistant for the Mac, a USB-connected iPhone, your existing browser and an independent Chrome window. Talk normally, then refer back to what just happened. A Rust controller keeps a ChatGPT session open, sends typed tool results back to the model, and streams progress into a small AppKit overlay.
+Control your Mac, browser and USB-connected iPhone by voice from the macOS menu bar.
 
-[使用说明与实测](docs/live.md) · [Credits](NOTICE.md) · [MIT](LICENSE) · [0.3 measurements](docs/voice-context.md) · [Earlier prototype](docs/sidehand.md)
+> “电脑打开计算器，手机切到秒表，先别计时。”
+>
+> “手机底下还有哪几个标签？”
+>
+> “切回世界时钟。”
+
+TapAcross keeps the conversation going across devices. A Rust controller sends the confirmed transcript and live app context to ChatGPT. The model chooses tools and reads their results. A native Swift panel shows progress and lets you interrupt the current turn.
+
+[中文使用指南](docs/live.md) · [How it works](#how-a-turn-works) · [Privacy](#data-and-access) · [Credits](NOTICE.md) · [MIT](LICENSE)
+
+## What you can try
+
+| Say this | What happens |
+| --- | --- |
+| “这页讲的是什么？” | Reads the active browser tab through macOS Accessibility. |
+| “总结这个 YouTube 视频，标出时间。” | Fetches public captions and shows a timestamped summary in a side panel. |
+| “让我看看手机。” | Opens a live USB preview of the iPhone on your Mac. |
+| “手机上翻到下一个视频。” | Sends a swipe and reads the resulting screen with local OCR on the Mac. |
+
+**Prototype 0.5.2.** Speech recognition is tuned for Mandarin. Voice and mirror frames stay on your Mac. Requested screen text and captions can reach ChatGPT. Actions can affect real accounts. Start with a test phone and the Clock app.
 
 ## Run on macOS
 
 Install Rust 1.90+, Xcode command-line tools, uv, Node.js with npm, Chrome and the Codex CLI. Use ChatGPT sign-in. The prototype uses the experimental dynamic tools protocol tested with Codex 0.163.0. The current default is gpt-6.1-terra with low reasoning effort and priority service. Check your account's available models and [Fast mode usage](https://developers.openai.com/codex/speed/). Override SIDEHAND_MODEL and SIDEHAND_TIER in the controller environment if necessary.
 
+The app still builds as `Sidehand.app` and uses the original Sidehand settings and cache paths. The Rust package is named `velotap`.
+
 ```sh
+git clone https://github.com/getyak/tapacross.git
+cd tapacross
 codex login status
 cargo build --release --locked
 ./scripts/install-speech.sh
@@ -19,7 +42,7 @@ open target/release/Sidehand.app
 
 The native build is locally signed. Install it at its final location before granting Accessibility. A changed development signature may require removing that entry and adding the new build in System Settings. Enable the microphone when prompted. Click the microphone once to keep listening across replies. Option-click records a single manual clip of about 16 seconds maximum. Control–Option–Space toggles the panel. The stop button interrupts the current turn, ends listening and closes the preview. An action already dispatched can still finish. Use 新对话 for a fresh model thread. The Chrome workspace persists separately.
 
-For phone actions, set up [iPhone Use](https://github.com/zhongerxin/iPhone-use) and its signed WebDriverAgent, get a successful READY and open its preview. Keep the phone unlocked. Sidehand reuses the existing session, device cache and operation lock. If the session changes, restart Sidehand. To run just the web UI instead of the native app, use ./scripts/start.sh and visit [the local console](http://127.0.0.1:18280/). Run one controller at a time.
+For phone actions, set up [iPhone Use](https://github.com/zhongerxin/iPhone-use) and its signed WebDriverAgent, get a successful READY and open its preview. Keep the phone unlocked. TapAcross reuses the existing session, device cache and operation lock. If the session changes, restart TapAcross. To run just the web UI instead of the native app, use ./scripts/start.sh and visit [the local console](http://127.0.0.1:18280/). Run one controller at a time.
 
 ## How a turn works
 
