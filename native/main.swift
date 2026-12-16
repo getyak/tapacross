@@ -216,6 +216,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         self.partials.isEmpty ? data : self.partials.reduce(into: Data()) { $0.append($1) } + data
       self.post("prepare/" + id, packet, "audio/wav") { [weak self] reply in
         guard let self, mark == self.generation, self.active.remove(id) != nil else { return }
+        // An empty noise burst must not replace a pending reply.
+        if reply["error"] != nil && (!self.active.isEmpty || self.working) { return }
         self.finish(reply)
       }
     }

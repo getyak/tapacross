@@ -38,11 +38,27 @@ def transcribe(data):
             raise ValueError("truncated")
     samples=np.frombuffer(pcm,dtype="<i2").astype(np.float32)/32768
     peak=float(np.max(np.abs(samples)))
-    if peak < .009:
+    if peak < .0015:
         return ""
-    # Preserve headroom. Keep the tail of a quiet final syllable.
-    samples *= min(4.,.9/peak)
-    return decode(np.pad(samples,(800,1600)))
+    # Measure variation over active frames before amplifying a quiet mic.
+    # Steady hum and broadband noise can otherwise decode as single words.
+    blocks=samples[:len(samples)//320*320].reshape(-1,320)
+    rms=np.sqrt(np.mean(blocks*blocks,axis=1))
+    voiced=np.flatnonzero(rms>max(.0002,float(rms.max())*.12))
+    if len(voiced)<3:
+        return ""
+    low,high=np.percentile(rms[voiced],[10,90])
+    if high < 1.16*low:
+        return ""
+    samples *= min(32.,.9/peak)
+    text=decode(np.pad(samples,(800,1600)))
+    if text:
+        return text
+    # Only failed decodes pay for a second pass. Keep the full span including
+    # internal pauses and add a wider quiet tail for endpoint-sensitive words.
+    start=max(0,(voiced[0]-6)*320)
+    end=min(len(samples),(voiced[-1]+8)*320)
+    return decode(np.pad(samples[start:end],(1600,4800)))
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version="HTTP/1.1"

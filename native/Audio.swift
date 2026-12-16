@@ -15,7 +15,7 @@ final class Speech {
   var manual = false
   var overflow = false
   func takeRecording() -> Data? {
-    guard manual, !overflow, samples.count >= 3200, samples.contains(where: { abs(Int($0)) > 400 })
+    guard manual, !overflow, samples.count >= 3200, samples.contains(where: { abs(Int($0)) > 50 })
     else { return nil }
     return Self.wav(samples)
   }
@@ -89,18 +89,18 @@ final class Speech {
     samples += block
     // 32 ms blocks. Learn background only between utterances.
     if !speaking {
-      if rms >= max(0.007, noise * 3.25) {
+      if rms >= max(0.0013, noise * 3.25) {
         onset += 1
       } else {
         onset = 0
-        noise = max(0.0006, noise * 0.95 + rms * 0.05)
+        noise = max(0.00020, noise * 0.95 + rms * 0.05)
       }
       if samples.count > 6 * 512 { samples.removeFirst(512) }
       guard onset >= 2 else { return }
       speaking = true
       voiced = 1
     }
-    if rms < max(0.0035, noise * 1.9) {
+    if rms < max(0.00065, noise * 1.9) {
       quiet += 1
     } else {
       voiced += 1

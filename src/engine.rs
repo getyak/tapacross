@@ -148,9 +148,15 @@ impl Engine {
             let q = match audio {
                 Some(wav) => {
                     let mut transcript = String::new();
-                    for chunk in wav_sections(&wav)? {
+                    let sections = wav_sections(&wav)?;
+                    for chunk in &sections {
                         let part = self.phone.transcribe(chunk.to_vec()).await?;
-                        ensure!(!part.is_empty(), "没听清整句，未提交");
+                        if part.is_empty() {
+                            if sections.len() == 1 {
+                                anyhow::bail!("语音没识别出文字，请再说一次");
+                            }
+                            anyhow::bail!("有一段语音没听清，整句未执行");
+                        }
                         transcript.push_str(&part);
                     }
                     transcript

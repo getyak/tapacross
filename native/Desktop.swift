@@ -133,6 +133,75 @@ enum Desktop {
     }
     return matches.count == 1 ? matches.first : nil
   }
+  // Chrome exposes the page as AXWebArea. Its paragraphs use AXValue on
+  // AXStaticText, while most links expose a title. Never read editable values.
+  private static func webAreas(_ window: AXUIElement) -> [AXUIElement] {
+    var todo = [window]
+    var seen = Set<AXUIElement>()
+    var areas = [AXUIElement]()
+    while let el = todo.popLast() {
+      guard seen.insert(el).inserted else { continue }
+      let role = attribute(el, kAXRoleAttribute) as? String
+      if role == "AXWebArea" {
+        areas.append(el)
+      } else if role != "AXToolbar" && role != "AXTabGroup" {
+        if let children = attribute(el, kAXChildrenAttribute) as? [AXUIElement] {
+          todo.append(contentsOf: children)
+        }
+      }
+    }
+    return areas
+  }
+
+  private static func page(_ area: AXUIElement, bundle: String, current: () -> Bool) -> [String:
+    Any]
+  {
+    let title = attribute(area, kAXTitleAttribute) as? String ?? ""
+    let url = attribute(area, kAXURLAttribute) as? URL
+    var todo = [area]
+    var visited = Set<AXUIElement>()
+    var lines = [String]()
+    var controls = [[String]]()
+    while let el = todo.popLast() {
+      guard visited.insert(el).inserted else { continue }
+      let role = attribute(el, kAXRoleAttribute) as? String ?? ""
+      if role == "AXWebArea" && !CFEqual(el, area) { continue }
+      if ["AXTextField", "AXTextArea", "AXComboBox", "AXSecureTextField", "AXSearchField"].contains(
+        role)
+        || attribute(el, "AXEditable") as? Bool == true
+        || attribute(el, "AXHidden") as? Bool == true
+      {
+        continue
+      }
+      if let children = attribute(el, kAXChildrenAttribute) as? [AXUIElement] {
+        todo.append(contentsOf: children.reversed())
+      }
+      let text = role == "AXStaticText" ? attribute(el, kAXValueAttribute) as? String : nil
+      let label =
+        [
+          text, attribute(el, kAXTitleAttribute) as? String,
+          attribute(el, kAXDescriptionAttribute) as? String,
+        ]
+        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .first { !$0.isEmpty } ?? ""
+      guard !label.isEmpty else { continue }
+      if ["AXLink", "AXButton", "AXCheckBox", "AXRadioButton"].contains(role) {
+        controls.append([role, label])
+      }
+      if ["AXStaticText", "AXHeading", "AXLink", "AXButton"].contains(role) && label != lines.last {
+        lines.append(label)
+      }
+    }
+    guard current(), attribute(area, kAXURLAttribute) as? URL == url,
+      (attribute(area, kAXTitleAttribute) as? String ?? "") == title
+    else { return ["error": "前台页面已切换，请重新读取"] }
+    guard !lines.isEmpty else { return ["error": "当前标签页没有可读的网页文字"] }
+    return [
+      "target": title.isEmpty ? "当前网页" : title, "bundle": bundle, "source": "foreground_web",
+      "text": lines.joined(separator: "\n"), "controls": controls, "verified": true,
+    ]
+  }
+
   // Retain labels and roles only within one operation. Requery before acting;
   // commands cannot retain stale references across app or window changes.
   private static func ui(_ args: [String: String]) -> [String: Any] {
@@ -143,7 +212,9 @@ enum Desktop {
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.18)
     let current = { ws.frontmostApplication?.processIdentifier == app.processIdentifier }
-    if op != "read" && args["app"] != bundle { return ["error": "窗口已变化，请重新读取前台 bundle"] }
+    if op != "read" && op != "page" && args["app"] != bundle {
+      return ["error": "窗口已变化，请重新读取前台 bundle"]
+    }
     guard focus(app) != "AXSecureTextField" else { return ["error": "安全输入框，请手动操作"] }
     if op == "type" {
       guard let text = args["arg"], !text.isEmpty,
@@ -164,6 +235,31 @@ enum Desktop {
       CFGetTypeID(raw) == AXUIElementGetTypeID()
     else { return ["error": "当前窗口不可读取"] }
     let window = raw as! AXUIElement
+    let browser = [
+      "com.google.Chrome", "com.apple.Safari", "com.microsoft.edgemac",
+      "org.mozilla.firefox", "com.brave.Browser", "company.thebrowser.Browser",
+    ].contains(bundle)
+    if op == "page" || (op == "read" && browser) {
+      var areas = webAreas(window)
+      // The first AX query can trigger lazy creation of a Chromium tree.
+      // Only wait on an empty tree, never reissue a click or input.
+      if browser && areas.isEmpty {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+        while areas.isEmpty && current() && ProcessInfo.processInfo.systemUptime < deadline {
+          RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+          areas = webAreas(window)
+        }
+      }
+      if areas.count == 1 {
+        return page(areas[0], bundle: bundle) {
+          guard current(), let now = attribute(root, kAXFocusedWindowAttribute),
+            CFEqual(now, window)
+          else { return false }
+          return webAreas(window) == areas
+        }
+      }
+      return ["error": areas.isEmpty ? "当前窗口没有可读的网页，请聚焦对应标签页" : "当前窗口包含多个网页，请聚焦目标页面"]
+    }
     var controls = [[String]]()
     var matches = [AXUIElement]()
     var todo = [window]

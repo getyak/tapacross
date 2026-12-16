@@ -26,7 +26,7 @@ For phone actions, set up [iPhone Use](https://github.com/zhongerxin/iPhone-use)
 * Local SenseVoice prepares a transcript during a pause. Resuming speech revokes the provisional turn. Only a confirmed transcript reaches the model. Native continuous listening joins multiple recognition windows for long utterances.
 * Rust collects foreground names concurrently. A warm [Codex app-server](https://developers.openai.com/codex/app-server/) thread receives the original words and available context. The tool registry in src/agent.rs supplies iphone, computer, browser, together and pause_listening. Profiles map observed UI elements and installed app names to device operations. There is no command phrase parser.
 * The model can answer, chain calls or run independent Mac and phone actions concurrently. Each call has an ID. Receipts distinguish execution evidence from a request that was only dispatched. The model can still make mistakes. Inspect the screen after an uncertain action. New confirmed speech can interrupt a pending response.
-* Native controls depend on accessible labels and roles. Custom-drawn views may be invisible. The browser worker uses Playwright with a separate Chrome profile in ~/.cache/sidehand/chrome. It cannot inherit logins from personal Chrome. The phone preview is read-only. CLI calls return mirror instructions without a window to display them.
+* Native controls depend on accessible labels and roles. Custom-drawn views may be invisible. For the foreground browser tab, computer.page reads the active accessibility web area and extracts static body text, links and headings. It omits browser chrome and form input values. It does not perform OCR. The independent browser worker uses Playwright with a separate Chrome profile in ~/.cache/sidehand/chrome. It cannot inherit logins from personal Chrome. The phone preview is read-only. CLI calls return mirror instructions without a window to display them.
 
 ## Data and access
 
@@ -39,6 +39,13 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 swiftc native/Audio.swift tests/main.swift -o target/gatecheck
 target/gatecheck
+```
+
+Optional integration checks on macOS use the locally installed speech model and a temporary Chrome profile. The Chrome test requires Accessibility and briefly brings a synthetic page to the foreground. It checks both computer.page and computer.read for body content, isolation of the inactive tab and exclusion of form data.
+
+```sh
+~/.cache/sidehand/asr/bin/python -B tests/speech.py
+NODE_PATH="$HOME/.cache/sidehand/node_modules" node tests/page.cjs
 ```
 
 With the app running and Clock in front on a test iPhone, python3 scripts/bench.py sends a synthetic Mandarin clip, follows up by text, switches real Clock tabs and interrupts a response. Requires ffmpeg and the macOS Tingting voice. The test uses model allowance. It checks the observed tool sequence, so alternative plans can fail the assertion. A file upload excludes speech endpointing. The older browser stress fixture uses a virtual microphone and fixed intervals. Earlier local-router times in docs are historical and do not measure ChatGPT.

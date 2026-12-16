@@ -44,3 +44,14 @@ precondition(sections >= 2 && commits == 2 && prepared.isEmpty)
 frames(16, 60)
 precondition(commits == 3 && prepared.isEmpty)
 print("Continuous speech OK • 33 seconds produced one commit")
+
+let quietMic = Speech()
+quietMic.started = true
+var quietCommits = 0
+quietMic.end = { _, confirm, _ in if confirm { quietCommits += 1 } }
+for value in [Int16](repeating: 5, count: 65) + [Int16](repeating: 61, count: 18)
+  + [Int16](repeating: 5, count: 12) {
+  quietMic.feed([Int16](repeating: value, count: 512))
+}
+precondition(quietCommits == 1)
+print("Quiet microphone OK • one turn after room calibration")
