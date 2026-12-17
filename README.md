@@ -4,9 +4,9 @@ Control the current Mac window and a USB-connected iPhone from one menu bar app.
 
 [Install with an agent](#install-with-an-agent) · [Terminal setup](#build) · [First run](#first-run) · [iPhone](#connect-a-physical-iphone) · [Architecture](#architecture) · [MCP](#mcp-over-stdio) · [Latency](#latency) · [Roadmap](#roadmap)
 
-[![Play the demo. YouTube and the connected iPhone are visible together on the Mac.](docs/media/tapacross.jpg)](https://raw.githubusercontent.com/getyak/tapacross/main/docs/media/tapacross.mp4?v=20261217)
+https://github.com/user-attachments/assets/419ec0ae-9ca3-41b1-ac84-471566d87eaa
 
-**[Watch the demo · 2:11](https://raw.githubusercontent.com/getyak/tapacross/main/docs/media/tapacross.mp4?v=20261217)** · [English subtitles](docs/media/tapacross.en.srt) · [Video file](docs/media/tapacross.mp4)
+[Watch on YouTube · 2:11](https://www.youtube.com/watch?v=YRlOMhvTTZY) · [Download 1080p at 60 fps](https://raw.githubusercontent.com/getyak/tapacross/main/docs/media/tapacross.mp4?v=20261217) · [English subtitles](docs/media/tapacross.en.srt)
 
 I recorded one session on my Mac with an iPhone connected over USB. I wanted to see how quickly I could give the next command while watching the phone, then switch back to the Mac without starting a new conversation.
 
