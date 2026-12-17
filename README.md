@@ -109,6 +109,8 @@ SIDEHAND_LIVE=0 "$HOME/Applications/Sidehand.app/Contents/MacOS/Sidehand"
 
 For the web console alone, install Node.js, quit the Mac app, run `./scripts/start.sh` from the checkout and visit [localhost](http://127.0.0.1:18280). Both entry points use the same controller port.
 
+For a standard-API planner (for example OpenAI's Responses API or a DeepSeek Chat Completions endpoint), see [the API planner guide](docs/api-planner.md). `Install TapAcross.command` runs the local setup checklist; the menu bar also has **Permission guide…** for the two macOS permissions.
+
 ## Updating
 
 1. Choose **Quit TapAcross**. In the original checkout, review `git status --short`, then run `git pull --ff-only` with your local changes safe.

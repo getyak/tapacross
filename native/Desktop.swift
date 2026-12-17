@@ -216,6 +216,108 @@ enum Desktop {
     if op != "read" && op != "page" && args["app"] != bundle {
       return ["error": "Window changed. Read the foreground again. bundle"]
     }
+    if let requested = args["app"], requested != bundle, op == "read" || op == "page" {
+      return ["error": "Window changed. Read the foreground again. bundle"]
+    }
+    if op == "screen" { return windowOCR() }
+    if op == "clickPoint" {
+      guard let raw = args["arg"] else { return ["error": "Missing x,y point"] }
+      let parts = raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+      guard parts.count == 2, (0...1000).contains(parts[0]), (0...1000).contains(parts[1]) else {
+        return ["error": "Point must be x,y in 0..1000 from the OCR result"]
+      }
+      guard CGPreflightPostEventAccess() else {
+        return ["error": "Allow TapAcross in Accessibility to click the screen"]
+      }
+      guard let (_, frame) = frontWindowInfo(pid: app.processIdentifier) else {
+        return ["error": "No app window to click"]
+      }
+      let point = CGPoint(
+        x: frame.minX + CGFloat(parts[0]) / 1000 * frame.width,
+        y: frame.minY + CGFloat(parts[1]) / 1000 * frame.height
+      )
+      let source = CGEventSource(stateID: .combinedSessionState)
+      CGEvent(
+        mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
+        mouseButton: .left
+      )?.post(tap: .cghidEventTap)
+      usleep(35000)
+      CGEvent(
+        mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point,
+        mouseButton: .left
+      )?.post(tap: .cghidEventTap)
+      usleep(50000)
+      CGEvent(
+        mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point,
+        mouseButton: .left
+      )?.post(tap: .cghidEventTap)
+      usleep(260000)
+      var out: [String: Any] = [
+        "target": "Clicked screen point \(parts[0]),\(parts[1])", "verified": true,
+        "bundle": bundle, "action": "clickPoint",
+        "note": "Click sent. Use the attached OCR to verify the result; do not repeat blindly.",
+      ]
+      let after = windowOCR()
+      if let rows = after["ocr"] { out["ocr"] = rows; out["units"] = after["units"] }
+      if let error = after["error"] { out["ocr_error"] = error }
+      return out
+    }
+    if op == "typeText" {
+      guard let text = args["arg"], !text.isEmpty else { return ["error": "Missing text to type"] }
+      guard CGPreflightPostEventAccess() else {
+        return ["error": "Allow TapAcross in Accessibility to type text"]
+      }
+      let source = CGEventSource(stateID: .combinedSessionState)
+      let units = Array(text.utf16)
+      guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+      else { return ["error": "Could not create a text event"] }
+      units.withUnsafeBufferPointer { buffer in
+        if let base = buffer.baseAddress {
+          down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: base)
+          up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: base)
+        }
+      }
+      down.post(tap: .cghidEventTap)
+      up.post(tap: .cghidEventTap)
+      usleep(260000)
+      var out: [String: Any] = [
+        "target": "Typed text in the foreground field", "verified": true, "bundle": bundle,
+        "action": "typeText",
+        "note": "Text sent. Use the attached OCR to verify; do not type the same text again.",
+      ]
+      let after = windowOCR()
+      if let rows = after["ocr"] { out["ocr"] = rows; out["units"] = after["units"] }
+      if let error = after["error"] { out["ocr_error"] = error }
+      return out
+    }
+    if op == "pressKey" {
+      let keys: [String: CGKeyCode] = [
+        "return": 36, "enter": 36, "escape": 53, "tab": 48, "space": 49,
+        "down": 125, "up": 126, "left": 123, "right": 124, "backspace": 51,
+      ]
+      guard let name = args["arg"]?.lowercased(), let key = keys[name] else {
+        return ["error": "Unsupported key name"]
+      }
+      guard CGPreflightPostEventAccess() else {
+        return ["error": "Allow TapAcross in Accessibility to press keys"]
+      }
+      let source = CGEventSource(stateID: .combinedSessionState)
+      CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true)?
+        .post(tap: .cghidEventTap)
+      usleep(50000)
+      CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)?
+        .post(tap: .cghidEventTap)
+      usleep(220000)
+      var out: [String: Any] = [
+        "target": "Pressed \(name)", "verified": true, "bundle": bundle, "action": "pressKey",
+        "note": "Key sent. Use the attached OCR to verify the result.",
+      ]
+      let after = windowOCR()
+      if let rows = after["ocr"] { out["ocr"] = rows; out["units"] = after["units"] }
+      if let error = after["error"] { out["ocr_error"] = error }
+      return out
+    }
     guard focus(app) != "AXSecureTextField" else { return ["error": "Secure field. Enter text manually."] }
     if op == "type" {
       guard let text = args["arg"], !text.isEmpty,
@@ -295,10 +397,22 @@ enum Desktop {
     }
     guard current() else { return ["error": "Active app changed"] }
     if op == "read" {
-      return [
+      var out: [String: Any] = [
         "target": app.localizedName ?? bundle, "bundle": bundle, "controls": controls,
         "verified": true,
       ]
+      if controls.isEmpty {
+        out["controls_empty"] = true
+        let ocr = windowOCR()
+        if let rows = ocr["ocr"] {
+          out["ocr"] = rows
+          out["units"] = ocr["units"]
+          out["source"] = "window_screenshot_ocr"
+          out["note"] = "No AX controls. Use the OCR centres with computer.clickPoint (arg \"x,y\"); use typeText for text and pressKey for keys. Do not repeat a blind read."
+        }
+        if let error = ocr["error"] { out["ocr_error"] = error }
+      }
+      return out
     }
     guard op == "click", matches.count == 1 else { return ["error": "No unique clickable control"] }
     guard let now = attribute(root, kAXFocusedWindowAttribute), CFEqual(now, window) else {

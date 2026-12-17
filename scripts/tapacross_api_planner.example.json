@@ -1,0 +1,19 @@
+{
+  "active": "openai",
+  "bridge": "/absolute/path/to/tapacross/scripts/tapacross_api_planner.py",
+  "providers": {
+    "openai": {
+      "kind": "responses",
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "REPLACE_WITH_AN_OPENAI_API_KEY",
+      "model": "gpt-6.1-terra",
+      "reasoning_effort": "low"
+    },
+    "deepseek": {
+      "kind": "chat_completions",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key": "REPLACE_WITH_A_DEEPSEEK_API_KEY",
+      "model": "deepseek-v4-pro"
+    }
+  }
+}

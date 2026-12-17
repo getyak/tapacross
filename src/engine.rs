@@ -733,7 +733,7 @@ impl Engine {
             prepared = &mut committed => (prepared?, None),
             mac = &mut desktop => (committed.await?, Some(mac)),
         };
-        let (q, asr, plan, route_ms, phone, evidence) = prepared;
+        let (q, asr, mut plan, route_ms, phone, evidence) = prepared;
         let mac = match desktop_result {
             Some(result) => result.ok().and_then(Result::ok),
             None if plan.is_none() => desktop.await.ok().and_then(Result::ok),
@@ -744,6 +744,14 @@ impl Engine {
                 reused.load(Ordering::Relaxed) && plan.is_some(),
                 "Screen or request changed. Early action cancelled."
             );
+        }
+        let mut ambiguous_mac = None;
+        if let Some(crate::live::Plan::Open(id)) = plan.clone() {
+            let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+            if let Some(name) = crate::live::duplicate_mac_name(&q, &id, &profiles) {
+                ambiguous_mac = Some(name);
+                plan = None;
+            }
         }
         let epoch = self
             .epoch
@@ -781,6 +789,11 @@ impl Engine {
         } else {
             let mut state = json!({"speaker_context":"Respect device continuity. If phone is the current device and a requested app is missing, do not switch to a desktop equivalent. Verify installed names and ask which device if uncertain.","mac":mac.map(|v|v["target"].clone()),"iphone":phone["phone"]});
             let profiles = self.catalog.snapshot(&self.phone, &self.profiles);
+            if let Some(name) = &ambiguous_mac {
+                state["device_ambiguity"] = json!(format!(
+                    "{name} is installed on both this Mac and the iPhone. Do not open either device yet; ask which one the user means."
+                ));
+            }
             let names = crate::context::speech_names(&profiles, &q);
             if !names.is_empty() {
                 state["iPhoneSimilar installed app names"] = json!(names)

@@ -338,6 +338,39 @@ fn decide(bundle: Option<String>, r: &Value) -> Option<Plan> {
 pub fn has_target(query: &str, apps: &[Profile]) -> bool {
     matches!(ground(query, apps), Some((_, Some(_))))
 }
+
+// A phone app name is ambiguous when the same .app is installed on this Mac.
+// The local router used to open the iPhone copy silently (for example
+// "打开微信"). Keep such requests on the conversational planner so it can
+// respect an explicit device or ask which one the user meant.
+pub fn duplicate_mac_name(query: &str, id: &str, apps: &[Profile]) -> Option<String> {
+    let q = query.to_lowercase();
+    if q.contains("手机") || q.contains("iphone") || q.contains("ios") {
+        return None;
+    }
+    let profile = apps.iter().find(|p| p.bundle == id)?;
+    let roots = ["/Applications", "/System/Applications", "/System/Applications/Utilities"];
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|v| v.to_str()) != Some("app") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|v| v.to_str()) else { continue };
+            let normalized = stem.to_lowercase().replace(' ', "");
+            if profile
+                .names
+                .iter()
+                .any(|name| name.to_lowercase().replace(' ', "") == normalized)
+            {
+                return Some(stem.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn ground(query: &str, apps: &[Profile]) -> Option<(String, Option<String>)> {
     let q = query.trim().to_lowercase();
     // Keep offsets into the utterance. Whitespace within a label may differ
@@ -698,4 +731,30 @@ async fn installed_label_audit() {
     }
     eprintln!("profiles={} abstained={abstain} pairs={count}", apps.len());
     assert!(count > 0)
+}
+
+#[cfg(test)]
+mod duplicate_mac_tests {
+    use super::*;
+
+    #[test]
+    fn same_name_wechat_on_mac_requires_device_question() {
+        if !std::path::Path::new("/Applications/WeChat.app").exists() {
+            return;
+        }
+        let wechat = Profile {
+            bundle: "com.tencent.xin".into(),
+            names: vec!["微信".into(), "WeChat".into()],
+            tabs: vec![],
+        };
+        let apps = [wechat];
+        assert_eq!(
+            duplicate_mac_name("打开微信", "com.tencent.xin", &apps),
+            Some("WeChat".into())
+        );
+        assert_eq!(
+            duplicate_mac_name("打开手机上的微信", "com.tencent.xin", &apps),
+            None
+        );
+    }
 }

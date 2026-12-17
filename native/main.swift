@@ -394,6 +394,7 @@ typealias Reply = [String: Any]
       ("Read phone screen", #selector(scanPhone)), ("Reader and board", #selector(toggleDesk)),
       ("Last response", #selector(lastReply)),
       ("New conversation", #selector(freshSession)),
+      ("Permission guide…", #selector(showPermissionGuide)),
       ("Open console", #selector(consolePage)), ("Stop", #selector(stop)), ("Quit TapAcross", #selector(quit)),
     ] {
       let action = menu.addItem(withTitle: name, action: sel, keyEquivalent: "")
@@ -577,6 +578,9 @@ typealias Reply = [String: Any]
     show()
     desk.connect()
     if CommandLine.arguments.contains("--show-phone") { mirror.show() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+      PermissionGuide.shared.presentMissing()
+    }
     post("info") { [weak self] reply in
       guard let self, reply["service"] as? String != "sidehand" else { return }
       if reply["profiles"] != nil {
@@ -593,6 +597,7 @@ typealias Reply = [String: Any]
       } catch { self.finish(["error": "Cannot start the local service"]) }
     }
   }
+  @objc func showPermissionGuide() { PermissionGuide.shared.showSetup() }
   func capture(_ path: String) {
     guard let v = panel.contentView else { return }
     v.layoutSubtreeIfNeeded()
