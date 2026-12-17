@@ -27,9 +27,9 @@ pub(crate) fn registry() -> Value {
     "app":{"type":"string","description":"For open, pass the exact installed display name or bundle ID here. For tab, set clock or App Store to navigate there directly. For tap/type/swipe give current bundle or app name."}
  },"required":["op"],"additionalProperties":false});
     let mac = json!({"type":"object","properties":{
-   "op":{"type":"string","enum":["front","open","read","page","click","type","browserNext","browserPrevious","pageDown","pageUp","draft","downloads","hideCalculator"]},
-   "arg":{"type":"string","description":"Installed .app name, e.g. calculator, finder, chrome, textedit. Exact observed name for click. Literal text for type or draft."},
-   "app":{"type":"string","description":"For open, installed Mac application name. For click and type, foreground bundle from read"}
+   "op":{"type":"string","enum":["front","open","read","page","click","type","screen","clickPoint","typeText","pressKey","browserNext","browserPrevious","pageDown","pageUp","draft","downloads","hideCalculator"]},
+   "arg":{"type":"string","description":"Installed .app name for open; literal text for type, typeText or draft; exact observed control label for click; \"x,y\" (0..1000, top-left) from OCR for clickPoint; key name for pressKey (return, escape, tab, space, down, up, left, right, backspace)."},
+   "app":{"type":"string","description":"For open, installed Mac application name. For click, type, clickPoint, typeText and pressKey, foreground bundle from read"}
  },"required":["op"],"additionalProperties":false});
     let web = json!({"type":"object","properties":{
     "op":{"type":"string","enum":["open","tabs","switch","read","click","fill","press","back","down","up"]},
@@ -60,7 +60,7 @@ pub(crate) fn registry() -> Value {
        {"type":"function","name":"act","description":"Plan device actions. By default depend on the preceding action. Set after to [] for independent actions or an array of earlier zero-based indices. Dependencies must verify first.","inputSchema":{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"iphone":phone,"computer":mac,"browser":web,"after":{"type":"array","items":{"type":"integer"}}},"additionalProperties":false}}},"required":["steps"],"additionalProperties":false}},
        {"type":"function","name":"youtube","description":"Use the existing Mac browser window for YouTube. open homepage, search keywords, videos lists selectable links, watch opens a listed id in the same browser, current checks video, captions reads timestamped subtitles and shows your final summary in a sidebar, comments scrolls then reads the page. Read captions from the selected watch page.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["open","search","videos","watch","current","captions","comments"]},"arg":{"type":"string","description":"query for search, listed video ID for watch, optional language code for captions (en by default)"}},"required":["op"],"additionalProperties":false}},
        {"type":"function","name":"iphone","description":"USB iPhone. Open via {op:open,app:installed name or bundle ID}. apps lists names and corresponding bundle_ids. If lookup fails, use the exact installed name before reporting failure. show opens its live mirror and checks the screen. current reads app and selected tab. read returns live [key,role,label,x,y] in device points or OCR. screen gives local OCR [text,x,y] normalized 0..1000. Use press/flick ONLY with normalized coordinates from screen and current app. swipe up goes to next video. Gestures return after.ocr. Count each successful dispatch once. Do not repeat gestures to verify. Use collection for visible rows. For replies prefer reply with a fresh row key and app. Omit arg to compose locally or supply literal text. It fills a draft only. Use submit_reply only when authorized with the returned receipt, same app, target key and exact verified draft as arg. After any uncertain result never replay through another tool. Missing UI labels? use screen. tabs lists navigation. tab directly selects a tab. down/up scroll.","inputSchema":phone},
-       {"type":"function","name":"computer","description":"Mac foreground, applications and accessibility controls. page reads the actual current browser tab the user is looking at, including its body text. read finds controls, click presses a named control, type inserts text into focus. Operate existing front browser tabs via browserNext/browserPrevious.","inputSchema":mac},
+       {"type":"function","name":"computer","description":"Mac foreground, applications and accessibility controls. page reads the actual current browser tab the user is looking at, including its body text. read finds controls, click presses a named control, type inserts text into focus. If read returns controls_empty, its ocr field lists [text,x,y] centres (top-left 0..1000) from a window screenshot; use clickPoint with arg \"x,y\", typeText for focused text, and pressKey after checking fresh OCR. screen captures and OCRs the front window explicitly. This is the expected path for WeChat / apps without an Accessibility tree. Operate existing front browser tabs via browserNext/browserPrevious.","inputSchema":mac},
        {"type":"function","name":"browser","description":"Dedicated persistent Chrome workspace only. Use computer.page for the user’s current browser tab. Open public pages, read their accessibility tree, follow links, fill forms and use tabs.","inputSchema":web},
        {"type":"function","name":"pause_listening","description":"Stop the current voice session when the user asks to turn off listening. Not for stopping actions on a device.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
        {"type":"function","name":"together","description":"Perform independent computer and iPhone actions concurrently and return both results.","inputSchema":{"type":"object","properties":{"computer":mac,"iphone":phone},"required":["computer","iphone"],"additionalProperties":false}}
@@ -681,7 +681,9 @@ impl Engine {
                     _ => format!("launch {name}"),
                 }
             }
-            "read" | "page" | "click" | "type" => format!("ax {}", serde_json::to_string(args)?),
+            "read" | "page" | "click" | "type" | "screen" | "clickPoint" | "typeText" | "pressKey" => {
+                format!("ax {}", serde_json::to_string(args)?)
+            }
             _ => bail!("Unknown Mac tool"),
         };
         self.desktop.run(&cmd).await
