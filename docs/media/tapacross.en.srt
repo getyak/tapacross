@@ -1,39 +1,95 @@
 1
-00:00:03,240 --> 00:00:05,082
-Open YouTube on my Mac.
+00:00:00,517 --> 00:00:02,947
+Show me my iPhone.
 
 2
-00:00:06,990 --> 00:00:12,556
-On my Mac, play the NASA video, What would it take to say we found life, on YouTube.
+00:00:07,467 --> 00:00:09,186
+Open TikTok.
 
 3
-00:00:13,490 --> 00:00:16,845
-Play the first video in these YouTube results on my Mac.
+00:00:12,533 --> 00:00:14,363
+Open the comments.
 
 4
-00:00:19,490 --> 00:00:25,826
-On my Mac, summarize this YouTube video in three short points, with timestamps, in English.
+00:00:17,167 --> 00:00:18,835
+Scroll down.
 
 5
-00:00:35,490 --> 00:00:37,629
-Open TikTok on my iPhone.
+00:00:21,933 --> 00:00:23,774
+Close the comments.
 
 6
-00:00:39,990 --> 00:00:41,184
+00:00:26,233 --> 00:00:27,783
 Next video.
 
 7
-00:00:43,990 --> 00:00:45,385
-Open the comments.
+00:00:29,117 --> 00:00:30,667
+Next one.
 
 8
-00:00:48,240 --> 00:00:55,373
-Read the top TikTok comment on my phone. Write a playful English response in the Mac sidebar only. Do not send it.
+00:00:31,183 --> 00:00:32,733
+Next.
 
 9
-00:00:58,740 --> 00:01:00,929
-Open Instagram on my iPhone.
+00:00:35,183 --> 00:00:36,733
+Next one.
 
 10
-00:01:02,990 --> 00:01:06,616
-Show my Instagram inbox. Don’t open any messages.
+00:00:37,583 --> 00:00:39,133
+Next.
+
+11
+00:00:43,533 --> 00:00:45,101
+Next video.
+
+12
+00:00:46,817 --> 00:00:48,760
+Show me the comments.
+
+13
+00:00:57,317 --> 00:00:59,127
+Switch to Instagram.
+
+14
+00:01:02,000 --> 00:01:03,720
+Open the comments.
+
+15
+00:01:14,733 --> 00:01:16,334
+Scroll down.
+
+16
+00:01:20,550 --> 00:01:22,501
+Switch to RedNote.
+
+17
+00:01:27,817 --> 00:01:29,367
+Close RedNote.
+
+18
+00:01:34,950 --> 00:01:38,430
+Okay, open YouTube on my Mac.
+
+19
+00:01:47,300 --> 00:01:49,724
+Which of these videos is worth watching?
+
+20
+00:01:58,167 --> 00:02:01,117
+[TapAcross, translated] I’d pick “How to Use AI
+Leverage to Build a One-Person Company.”
+
+21
+00:02:01,117 --> 00:02:04,517
+It’s 11 minutes and fits your interest in AI,
+indie development and startups.
+
+22
+00:02:04,517 --> 00:02:07,867
+For a closer look at a specific tool, try
+“Is Skydive Worth Using?” It’s only seven minutes.
+
+23
+00:02:07,867 --> 00:02:11,367
+I’m going by titles and runtimes. I haven’t read the
+captions, so I can’t judge how in-depth either video is.

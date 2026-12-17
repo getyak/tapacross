@@ -4,18 +4,22 @@ Control the current Mac window and a USB-connected iPhone from one menu bar app.
 
 [Install with an agent](#install-with-an-agent) · [Terminal setup](#build) · [First run](#first-run) · [iPhone](#connect-a-physical-iphone) · [Architecture](#architecture) · [MCP](#mcp-over-stdio) · [Latency](#latency) · [Roadmap](#roadmap)
 
-[![Watch the demo. A comment on the mirrored iPhone becomes a draft in the Mac reader.](docs/media/tapacross.jpg)](https://raw.githubusercontent.com/getyak/tapacross/main/docs/media/tapacross.mp4)
+[![Play the demo. YouTube and the connected iPhone are visible together on the Mac.](docs/media/tapacross.jpg)](https://raw.githubusercontent.com/getyak/tapacross/main/docs/media/tapacross.mp4?v=20261217)
 
-**[Watch the 72-second demo](https://raw.githubusercontent.com/getyak/tapacross/main/docs/media/tapacross.mp4)** · [English subtitles](docs/media/tapacross.en.srt) · [Video file](docs/media/tapacross.mp4)
+**[Watch the demo · 2:11](https://raw.githubusercontent.com/getyak/tapacross/main/docs/media/tapacross.mp4?v=20261217)** · [English subtitles](docs/media/tapacross.en.srt) · [Video file](docs/media/tapacross.mp4)
 
-| Time | What to watch |
+I recorded one session on my Mac with an iPhone connected over USB. I wanted to see how quickly I could give the next command while watching the phone, then switch back to the Mac without starting a new conversation.
+
+| Time | What happens |
 | --- | --- |
-| 00:03 | Open YouTube in the existing Mac browser and play a NASA video from the results. |
-| 00:19 | Read three timestamped takeaways from the video's public captions. |
-| 00:35 | Open TikTok on the iPhone, advance one video, open comments and draft a reply on the Mac. The reply stays unsent. |
-| 00:58 | Switch to Instagram and show the inbox with private previews obscured. No conversation is opened. |
+| 0:00 | The iPhone mirror opens over this GitHub repository. |
+| 0:07 | I open TikTok, scroll through comments and ask for the next video several times. |
+| 0:57 | I switch to Instagram, open the comments and scroll down. |
+| 1:20 | I open RedNote on the phone and return to the Home Screen. |
+| 1:35 | I ask TapAcross to open YouTube on my Mac. |
+| 1:47 | “Which of these videos is worth watching?” The answer appears at 1:58. TapAcross explains that it used titles and runtimes and hadn't read the captions. |
 
-The edit combines real Mac and iPhone captures with synthetic English speech fed into local recognition. The native reader replays recorded results. The summary uses cached captions. Waits are shortened. See [measurements](#latency) for unedited timings.
+I spoke Mandarin during the recording. The English voice is a Doubao Seed TTS 3.0 dub added in post. The response panel is the original capture, with an English translation beside it. I cut an ad and the repeated requests during it, shortened some waits and held the final frame for reading. For timing data, see the [device measurements](#latency).
 
 ## Install with an agent
 
@@ -29,7 +33,7 @@ The [agent runbook](INSTALL.md) covers an existing install, missing tools, inter
 
 ## Build
 
-Start on a Mac. The demo used Apple silicon, macOS 26.7.3, Swift 6.3, Rust 1.100.1, Codex CLI 0.163.0 and TapAcross 0.10.0 build 33. Start with the Mac alone if you have no phone connected.
+Start on a Mac. TapAcross 0.10.0 build 33 was tested on Apple silicon with macOS 26.7.3, Swift 6.3, Rust 1.100.1 and Codex CLI 0.163.0. Start with the Mac alone if you have no phone connected.
 
 1. Open Terminal. If Git or Swift is missing, run `xcode-select --install` and finish Apple's installer. Full Xcode is needed for the phone runner.
 2. Install [Homebrew](https://brew.sh/) and follow its shell setup instructions, or supply the tools below yourself.
@@ -62,11 +66,11 @@ The public name is **TapAcross**. The app is still called `Sidehand.app` on disk
 4. **Try voice.** Select **Speech recognition → Local · SenseVoice** in the menu bar. Choose **Toggle listening**, allow Microphone access and repeat the first request. Choose **Toggle listening** again to finish. **Record and submit manually** is available for one utterance. **Stop** interrupts an active turn.
 5. **Reproduce the summary.** Open a public YouTube video with English captions in the current browser. Ask `Summarize this video in three points with timestamps in the Mac reader.` Open **Reader and board** to revisit it. Compare a timestamp with the original track.
 
-Local speech keeps audio on the Mac. The general planner can send the transcript, foreground context and requested tool results, including page or phone text, to ChatGPT. The demo used **Local · SenseVoice**, a signed-in planner, the optional local router, Chrome, yt-dlp and a paired iPhone. Cloud speech is a separate, metered option.
+Local speech keeps audio on the Mac. The general planner can send the transcript, foreground context and requested tool results, including page or phone text, to ChatGPT. Cloud speech is a separate, metered option.
 
 ## Connect a physical iPhone
 
-TapAcross uses [iPhone Use](https://github.com/zhongerxin/iPhone-use/blob/main/README.en.md) for the USB bridge and a signed WebDriverAgent (WDA) test runner for device actions. The demo used iPhone Use 0.3.16. The [notebook companion](#optional-iphone-companion) is optional.
+TapAcross uses [iPhone Use](https://github.com/zhongerxin/iPhone-use/blob/main/README.en.md) for the USB bridge and a signed WebDriverAgent (WDA) test runner for device actions. The USB bridge was tested with iPhone Use 0.3.16. The [notebook companion](#optional-iphone-companion) is optional.
 
 1. Install full Xcode, open it once and add your Apple account under **Settings → Accounts**. Connect your unlocked iPhone by USB, accept **Trust** and pair it in Xcode's **Devices and Simulators**. Enable [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) on the phone and complete the requested restart and confirmation.
 2. If the plugin is already installed, skip the clone. Otherwise run the upstream installer from a directory **beside** this checkout and start a new Codex session.
@@ -83,7 +87,7 @@ Use iphone-use-setup. Check status first, reuse a healthy runner or pending buil
 
 4. Wait for `ready=true` and an active, unpaused iPhone Use preview. Quit and reopen TapAcross after pairing or a session change. Pick **Show or hide iPhone** and compare the mirror with the phone. A file check in `doctor.py` alone cannot confirm a live preview.
 5. Open Clock on the phone. Ask `Which tab is selected on my iPhone?` Then ask `Show the Stopwatch tab on my iPhone without starting it.` Verify both screens. If app names are missing, refresh the installed-app inventory in iPhone Use, then run `python3 scripts/index-apps.py` from the TapAcross checkout.
-6. To try the second half of the demo, open a signed-in video app on the iPhone. Ask `Next video`, then `Open the comments`, then `Draft a reply to the first comment in the Mac reader only. Do not send it.` Verify the selected row and the draft separately.
+6. To try the phone sequence, open TikTok on the iPhone. Say `Open the comments`, `Scroll down`, then `Close the comments`. Watch the mirror after each request. Back on the Mac, ask `Open YouTube on my Mac` and then `Which of these videos is worth watching?`
 
 ## Configuration
 
