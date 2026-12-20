@@ -127,6 +127,7 @@ For a standard-API planner (for example OpenAI's Responses API or a DeepSeek Cha
 | Chrome opens a blank profile | Ask for the **current Mac tab** and check Accessibility on the installed copy. An isolated browser starts with its own session. |
 | Captions or optional tools are missing | Run `./scripts/setup.sh --check --extras`. Finder workers search Homebrew and system paths. Codex and yt-dlp can also live in `$HOME/.local/bin/`. A shell-only Node version manager may be invisible to the app. |
 | The preview is frozen or the wrong app appears | Unlock the device, finish authentication yourself, check the USB cable and rerun iPhone Use readiness. Restart TapAcross after session changes. Check the current screen before repeating an action. |
+| iPhone Use or WDA won't start after an Xcode update | Run [wda-doctor](https://github.com/getyak/wda-doctor) for a read-only check of Xcode, the paired device, the iPhone Use state directory and WDA /status in one pass. |
 
 ## Architecture
 
